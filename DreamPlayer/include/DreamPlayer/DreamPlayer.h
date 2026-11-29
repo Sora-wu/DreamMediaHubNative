@@ -23,10 +23,7 @@ namespace Dream {
         [[nodiscard]] virtual uint32_t getWidth() = 0;
         [[nodiscard]] virtual uint32_t getHeight() = 0;
 
-        // targetPos: 单位秒
-        // seekRel: 单位秒，用键盘方向键按下时指定一个seek的范围
-        // 如果拖动进度条调用seek(target);
-        // 按键盘方向键则seek(currentTime, offset);
+        // targetPos 是相对文件起点的绝对秒数。seekRel 为兼容已有调用保留。
         virtual void seek(double targetPos, double seekRel) = 0;
         [[nodiscard]] virtual int64_t getDuration() const = 0;
         [[nodiscard]] virtual double getCurrentTime() = 0;

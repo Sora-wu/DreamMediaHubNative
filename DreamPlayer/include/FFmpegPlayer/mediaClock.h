@@ -38,6 +38,7 @@ public:
     void initClock(const std::atomic<uint32_t>* videoPktQueSerial, const std::atomic<uint32_t>* audioPktQueSerial);
     [[nodiscard]] double getMasterClock() const;
     [[nodiscard]] double getVideoClock() const;
+    [[nodiscard]] bool awaitingVideoFrame() const;
     [[nodiscard]] double getAudioClock() const;
     [[nodiscard]] uint32_t getVideoSerial() const;
     [[nodiscard]] uint32_t getAudioSerial() const;

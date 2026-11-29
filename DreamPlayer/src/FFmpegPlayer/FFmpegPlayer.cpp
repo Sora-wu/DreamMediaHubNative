@@ -100,6 +100,7 @@ bool FFmpegPlayer::open(const char* url) {
     }
 
     demuxer_->startDemux();
+    cacheTime_ = 0;
     return true;
 }
 
@@ -170,8 +171,10 @@ uint32_t FFmpegPlayer::getHeight() {
     return videoDecodec_ ? videoDecodec_->getHeight() : 0;
 }
 
-void FFmpegPlayer::seek(double targetPos, double seekRel) {
-    demuxer_->seek(targetPos, seekRel);
+void FFmpegPlayer::seek(double targetPos, double /*seekRel*/) {
+    // flush 后新 serial 的首帧尚未更新主时钟，连按时以本次目标为基准。
+    cacheTime_ = targetPos;
+    demuxer_->seek(targetPos);
 }
 
 int64_t FFmpegPlayer::getDuration() const {
@@ -179,8 +182,14 @@ int64_t FFmpegPlayer::getDuration() const {
 }
 
 double FFmpegPlayer::getCurrentTime() {
+    if (demuxer_->hasPendingSeek()) {
+        return cacheTime_;
+    }
     double currentTime = clock_.getMasterClock();
-    return isnan(currentTime) ? 0 : currentTime;
+    if (!isnan(currentTime)) {
+        cacheTime_ = currentTime;
+    }
+    return cacheTime_;
 }
 
 float FFmpegPlayer::getSpeed() {

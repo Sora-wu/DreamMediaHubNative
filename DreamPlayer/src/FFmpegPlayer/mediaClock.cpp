@@ -81,6 +81,11 @@ double MediaClock::getVideoClock() const {
     return videoClockAvailable_ ? videoClock_.getTime() : 0.0;
 }
 
+bool MediaClock::awaitingVideoFrame() const {
+    std::lock_guard lock(mutex_);
+    return videoClock_.queSerial && videoClock_.serial != *videoClock_.queSerial;
+}
+
 double MediaClock::getAudioClock() const {
     std::lock_guard lock(mutex_);
     return audioClockAvailable_ ? audioClock_.getTime() : 0.0;

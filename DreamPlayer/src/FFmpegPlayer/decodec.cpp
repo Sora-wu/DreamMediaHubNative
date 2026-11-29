@@ -5,6 +5,26 @@
 
 #include <FFmpegPlayer/decodec.h>
 
+namespace {
+    // 音频 PTS 已换算为采样点；跨过目标的那一帧只保留目标之后的样本。
+    bool trimAudioBefore(AVFrame* frame, int64_t targetUs) {
+        const int64_t target = av_rescale_q_rnd(targetUs, AV_TIME_BASE_Q, {1, frame->sample_rate}, AV_ROUND_UP);
+        const int64_t skip = target - frame->pts;
+        if (skip <= 0) {
+            return true;
+        }
+        if (skip >= frame->nb_samples || av_frame_make_writable(frame) < 0) {
+            return false;
+        }
+
+        frame->nb_samples -= static_cast<int>(skip);
+        av_samples_copy(frame->extended_data, frame->extended_data, 0, static_cast<int>(skip),
+                        frame->nb_samples, frame->channels, static_cast<AVSampleFormat>(frame->format));
+        frame->pts = target;
+        return true;
+    }
+}
+
 bool Decodec::openCodec(int streamIndex, AVStream* stream) {
     AVCodec* codec = avcodec_find_decoder(stream->codecpar->codec_id);
     if (!codec) {
@@ -96,6 +116,7 @@ void Decodec::cleanup()
 bool Decodec::decode(AVFrame* frame) {
     // 先Frame后Packet，两个操作错开，避免更多的AVERROR(EAGAIN)
     int res = AVERROR(EAGAIN);
+    int64_t seekTargetUs = AV_NOPTS_VALUE;
 
     while (true) {
         if (*pktQue_.getSerial() == decodecSerial_) {
@@ -103,6 +124,19 @@ bool Decodec::decode(AVFrame* frame) {
                 res = avcodec_receive_frame(codecCtx_, frame);
                 if (res >= 0) {
                     frame->pts = frame->best_effort_timestamp;
+                    if (frame->pts == AV_NOPTS_VALUE) {
+                        return true;
+                    }
+                    if (codecCtx_->codec_type == AVMEDIA_TYPE_AUDIO) {
+                        frame->pts = av_rescale_q(frame->pts, stream_->time_base, {1, frame->sample_rate});
+                        if (seekTargetUs != AV_NOPTS_VALUE && !trimAudioBefore(frame, seekTargetUs)) {
+                            continue;
+                        }
+                    }
+                    else if (seekTargetUs != AV_NOPTS_VALUE &&
+                             av_compare_ts(frame->pts, stream_->time_base, seekTargetUs, AV_TIME_BASE_Q) < 0) {
+                        continue;
+                    }
                     return true;
                 }
                 if (res == AVERROR_EOF) {
@@ -133,6 +167,7 @@ bool Decodec::decode(AVFrame* frame) {
         } while (*pktQue_.getSerial() != decodecSerial_);
 
         if (packet_->data == flushPkt_.data) {
+            seekTargetUs = packet_->pts;
             avcodec_flush_buffers(codecCtx_);
             
             std::lock_guard lock(mtx_);

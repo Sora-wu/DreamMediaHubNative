@@ -69,6 +69,9 @@ void VideoDecodec::resetSyncState() {
 }
 
 VideoFrame* VideoDecodec::getVideoFrame() {
+    if (heldFrame_.frame && heldFrame_.serial != *pktQue_.getSerial()) {
+        resetSyncState();
+    }
     for (;;) {
         if (!heldFrame_.frame) {
             Frame frame{};
@@ -79,11 +82,10 @@ VideoFrame* VideoDecodec::getVideoFrame() {
             heldFrame_ = frame;
             decodecTimer_ = CURRENT_TIME;
             decodeTimerValid_ = true;
-            if (!isnan(heldFrame_.pts)) {
-                mediaClock_.setVideoClock(heldFrame_.pts, heldFrame_.serial, decodecTimer_);
-            }
-
             if (fillData(heldFrame_.frame)) {
+                if (!isnan(heldFrame_.pts)) {
+                    mediaClock_.setVideoClock(heldFrame_.pts, heldFrame_.serial, decodecTimer_);
+                }
                 return &videoFrame_;
             }
             // fillData返回false，释放当前帧 取下一帧

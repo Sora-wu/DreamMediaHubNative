@@ -58,6 +58,7 @@ private:
     std::mutex mtx_;
 
     MediaClock clock_;
+    std::atomic<double> cacheTime_ = 0;
     std::atomic<bool> playbackCompleted_ = false;
     bool stopping_ = false;
 

@@ -10,6 +10,10 @@
 
 using namespace::std::literals;
 
+namespace {
+    constexpr auto SEEK_PREVIEW_TIMEOUT = 250ms;
+}
+
 Demuxer::Demuxer(MediaClock& mediaClock) : mediaClock_(mediaClock) {
     av_init_packet(&flushPkt_);
     flushPkt_.data = reinterpret_cast<uint8_t*>(&flushPkt_);
@@ -32,7 +36,8 @@ bool Demuxer::open(const char* url) {
     }
     fmtCtx_->interrupt_callback = {[](void* opaque) -> int {
         auto& self = *static_cast<Demuxer*>(opaque);
-        return self.taskQueue_.isClosed() || (self.interruptOnTask_ && !self.taskQueue_.empty());
+        return self.taskQueue_.isClosed() ||
+               (self.hasPendingSeek() && av_gettime_relative() >= self.readInterruptAfterUs_);
     }, this};
 
     int res = avformat_open_input(&fmtCtx_, url, nullptr, nullptr);
@@ -68,7 +73,6 @@ bool Demuxer::open(const char* url) {
 }
 
 void Demuxer::startDemux() {
-    interruptOnTask_ = !fmtCtx_->pb || (fmtCtx_->pb->seekable & AVIO_SEEKABLE_NORMAL);
     thread_ = std::jthread([this](std::stop_token st) {
         threadFunc(st);
     });
@@ -78,22 +82,35 @@ void Demuxer::startDemux() {
 void Demuxer::threadFunc(std::stop_token st) {
     AVPacket pkt{};
     int res = 0;
+    const bool seekable = !fmtCtx_->pb || (fmtCtx_->pb->seekable & AVIO_SEEKABLE_NORMAL);
+    int64_t previewDeadlineUs = 0;
 
     while (!st.stop_requested()) {
-        while (auto task = taskQueue_.try_pop()) {
-            if (st.stop_requested()) {
-                return;
+        // 给当前 seek 留出解码和显示首帧的时间。暂停、尾帧或渲染停止时仍能跳去新位置。
+        if (previewDeadlineUs && (av_gettime_relative() >= previewDeadlineUs || !mediaClock_.awaitingVideoFrame())) {
+            previewDeadlineUs = 0;
+        }
+        readInterruptAfterUs_ = seekable ? previewDeadlineUs : INT64_MAX;
+        if (!previewDeadlineUs) {
+            if (auto task = taskQueue_.try_pop()) {
+                while (auto newer = taskQueue_.try_pop()) {
+                    task = std::move(newer);       // 总是取最新的
+                }
+                // 慢IO即使没有返回读包循环，仍允许后续seek在超时后打断它。
+                const auto timeoutUs = std::chrono::duration_cast<std::chrono::microseconds>(SEEK_PREVIEW_TIMEOUT).count();
+                readInterruptAfterUs_ = seekable ? av_gettime_relative() + timeoutUs : INT64_MAX;
+                (*task)(*this);
+                previewDeadlineUs = av_gettime_relative() + timeoutUs;
+                continue;
             }
-            (*task)(*this);
         }
 
         res = av_read_frame(fmtCtx_, &pkt);
         if (res < 0) {
-            // avio_feof 也可能补读。中断后先处理停止或排队的任务。
-            const bool eof = res == AVERROR_EOF || (!isEof_ && avio_feof(fmtCtx_->pb));
-            if (st.stop_requested() || !taskQueue_.empty()) {
+            if (st.stop_requested() || (hasPendingSeek() && av_gettime_relative() >= readInterruptAfterUs_)) {
                 continue;
             }
+            const bool eof = res == AVERROR_EOF || (!isEof_ && fmtCtx_->pb && avio_feof(fmtCtx_->pb));
             if (eof && !isEof_) {
                 pushNullPacket();
                 isEof_ = true;
@@ -109,6 +126,16 @@ void Demuxer::threadFunc(std::stop_token st) {
             continue;
         }
 
+        // 解码帧和 seek 目标都使用以文件起点为零的播放时间。
+        if (fmtCtx_->start_time != AV_NOPTS_VALUE && fmtCtx_->start_time != 0) {
+            const int64_t start = av_rescale_q(fmtCtx_->start_time, AV_TIME_BASE_Q, fmtCtx_->streams[pkt.stream_index]->time_base);
+            if (pkt.pts != AV_NOPTS_VALUE) {
+                pkt.pts -= start;
+            }
+            if (pkt.dts != AV_NOPTS_VALUE) {
+                pkt.dts -= start;
+            }
+        }
         handle(&pkt);
         av_packet_unref(&pkt);
     }
@@ -123,33 +150,28 @@ void Demuxer::stopDemux() {
     }
 }
 
-void Demuxer::seek(double targetPos, double seekRel) {
-    const auto revision = ++seekRevision_;
-    taskQueue_.try_push([this, targetPos, seekRel, revision](Demuxer&) {
-        if (revision != seekRevision_) {
-            return;
-        }
+void Demuxer::seek(double targetPos) {
+    taskQueue_.try_push([this, targetPos](Demuxer&) {
         // 被新任务打断的读操作会在 AVIO 中留下错误，seek 前清掉本次中断。
         if (fmtCtx_->pb && fmtCtx_->pb->error == AVERROR_EXIT) {
             fmtCtx_->pb->error = 0;
             fmtCtx_->pb->eof_reached = 0;
         }
 
-        int64_t pts = static_cast<int64_t>(targetPos * AV_TIME_BASE);
-        int64_t offsetPts = static_cast<int64_t>(seekRel * AV_TIME_BASE);
+        const int64_t targetUs = std::llround(targetPos * AV_TIME_BASE);
+        int64_t pts = targetUs;
         if (fmtCtx_->start_time != AV_NOPTS_VALUE) {
             pts += fmtCtx_->start_time;
         }
 
-        const int64_t seekMin = seekRel > 0 ? pts - offsetPts + 2 : INT64_MIN;
-        const int64_t seekMax = seekRel < 0 ? pts - offsetPts - 2 : INT64_MAX;
-        int res = avformat_seek_file(fmtCtx_, -1, seekMin, pts, seekMax, 0);
+        int res = avformat_seek_file(fmtCtx_, -1, INT64_MIN, pts, pts, 0);
         if (res < 0) {
             av_log(nullptr, AV_LOG_ERROR, "Seek failed\n");
         }
         else {
             isEof_ = false;
-            // seek之后需要flush
+            // PacketQueue 按值复制 flush 包，目标时间随本次 serial 进入各解码线程。
+            flushPkt_.pts = targetUs;
             for (auto stream : streams_) {
                 flushPkt_.stream_index = stream->index;
                 handle(&flushPkt_);

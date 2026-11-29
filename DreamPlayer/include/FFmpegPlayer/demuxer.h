@@ -48,7 +48,8 @@ public:
     void threadFunc(std::stop_token st);
     void stopDemux();
 
-    void seek(double targetPos, double seekRel);
+    void seek(double targetPos);
+    [[nodiscard]] bool hasPendingSeek() const { return !taskQueue_.empty(); }
 
     void setOnDemuxStatusChangedCallback(OnDemuxFinishedCallback callback) {
         onDemuxFinishedCallback_ = std::move(callback);
@@ -60,8 +61,7 @@ private:
 private:
     std::jthread thread_;
     TaskQueue<Demuxer> taskQueue_;
-    std::atomic<uint64_t> seekRevision_ = 0;
-    std::atomic<bool> interruptOnTask_ = false;
+    std::atomic<int64_t> readInterruptAfterUs_ = INT64_MAX;
     OnDemuxFinishedCallback onDemuxFinishedCallback_ = nullptr;
 
     AVFormatContext* fmtCtx_ = nullptr;

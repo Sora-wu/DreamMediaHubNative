@@ -66,8 +66,7 @@ bool AudioDecodec::openCodec(int streamIndex, AVStream* stream) {
     audioDiffThreshold_ = (double)(dummyHwBufSize) / bytesPerSec;
     audioDiffThreshold_ = std::clamp(audioDiffThreshold_, AUDIO_DIFF_THRESHOLD_MIN, AUDIO_DIFF_THRESHOLD_MAX);
 
-    audioSpeedFilter_ = std::make_unique<AudioSpeedFilter>();
-    audioSpeedFilter_->initFilter(speed_, SAMPLE_RATE, SAMPLE_FORMAT, CHANNEL_LAYOUT);
+    resetSpeedFilter();
 
     return true;
 }
@@ -80,16 +79,17 @@ void AudioDecodec::threadFunc(std::stop_token st) {
     }
 
     uint32_t serial = decodecSerial_;
-    double pts{};
+    double nextPts = NAN;
+    double inputEndPts = NAN;
     while (!st.stop_requested()) {
         while (!taskQueue_.empty()) {
             if (auto task = taskQueue_.try_pop()) {
+                const float previousSpeed = speed_;
                 (*task)(*this);
+                pushFrames(paddingFrames_, nextPts, previousSpeed);
+                paddingFrames_.clear();
             }
         }
-
-        pushFrames(paddingFrames_, decodecTimer_);
-        paddingFrames_.clear();
 
         if (!decode(frame)) {
             if (st.stop_requested()) {
@@ -98,15 +98,21 @@ void AudioDecodec::threadFunc(std::stop_token st) {
             continue;
         }
 
+        const double pts = frame->pts == AV_NOPTS_VALUE ? NAN : static_cast<double>(frame->pts) / frame->sample_rate;
         if (serial != decodecSerial_) {
             serial = decodecSerial_;
+            nextPts = pts;
             swr_free(&swrCtx_);
+            resetSpeedFilter();
             audioDiffAvgCount_ = 0;
             audioDiffCum_ = 0.0;
         }
-        std::vector<AVFrame*> frames = processFrame(frame);
-        pts = static_cast<double>(frame->pts) / frame->sample_rate;
-        pushFrames(frames, pts);
+        // 滤镜可能积累多个输入帧才有输出。按实际输出的采样数推进，输入时间戳跳变时才重新定位。
+        if (std::isnan(nextPts) || std::abs(pts - inputEndPts) > av_q2d(stream_->time_base) + 1.0 / frame->sample_rate) {
+            nextPts = pts;
+        }
+        inputEndPts = pts + static_cast<double>(frame->nb_samples) / frame->sample_rate;
+        pushFrames(processFrame(frame), nextPts, speed_);
     }
 
     av_frame_free(&frame);
@@ -152,25 +158,30 @@ void AudioDecodec::setSpeed(float speed) {
             speed_ = speed;
 
             // flush
-            audioSpeedFilter_->addFrame(nullptr);
-            while (true) {
-                AVFrame* out = framePool_.get();
-                int res = audioSpeedFilter_->getFrame(out);
-                if (res == AVERROR(EAGAIN) || res == AVERROR_EOF) {
-                    break;
+            if (audioSpeedFilter_ && audioSpeedFilter_->addFrame(nullptr) >= 0) {
+                while (AVFrame* out = framePool_.get()) {
+                    int res = audioSpeedFilter_->getFrame(out);
+                    if (res < 0) {
+                        framePool_.put(out);
+                        if (res != AVERROR(EAGAIN) && res != AVERROR_EOF) {
+                            av_log(nullptr, AV_LOG_ERROR, "Error occurred during filtering\n");
+                        }
+                        break;
+                    }
+                    paddingFrames_.push_back(out);
                 }
-                if (res < 0) {
-                    av_log(nullptr, AV_LOG_ERROR, "Error occurred during filtering\n");
-                    break;
-                }
-
-                paddingFrames_.push_back(out);
             }
 
-            audioSpeedFilter_ = std::make_unique<AudioSpeedFilter>();
-            audioSpeedFilter_->initFilter(speed_, SAMPLE_RATE, SAMPLE_FORMAT, CHANNEL_LAYOUT);
+            resetSpeedFilter();
         }
     });
+}
+
+void AudioDecodec::resetSpeedFilter() {
+    audioSpeedFilter_ = std::make_unique<AudioSpeedFilter>();
+    if (audioSpeedFilter_->initFilter(speed_, SAMPLE_RATE, SAMPLE_FORMAT, CHANNEL_LAYOUT) < 0) {
+        audioSpeedFilter_.reset();
+    }
 }
 
 void AudioDecodec::cleanup() {
@@ -347,18 +358,11 @@ AVFrame* AudioDecodec::convertFrame(AVFrame* frame) {
     return dst;
 }
 
-void AudioDecodec::pushFrames(const std::vector<AVFrame*>& frames, double pts) {
-    if (frames.empty()) {
-        return;
-    }
-
-    double duration{};
-    // 经过滤镜处理可能有多个音频帧，需要累加pts
+void AudioDecodec::pushFrames(const std::vector<AVFrame*>& frames, double& nextPts, float speed) {
     for (AVFrame* f : frames) {
-        duration = (double)f->nb_samples / f->sample_rate * speed_;
-        pushFrame(f, pts, duration);
-        pts += duration;
-        decodecTimer_ = pts;
+        const double duration = static_cast<double>(f->nb_samples) / f->sample_rate * speed;
+        pushFrame(f, nextPts, duration);
+        nextPts += duration;
 
         framePool_.put(f);
     }

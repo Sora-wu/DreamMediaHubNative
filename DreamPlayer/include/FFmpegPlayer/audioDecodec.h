@@ -39,6 +39,7 @@ protected:
     void cleanup() override;
 
 private:
+    void resetSpeedFilter();
     bool refreshSwr(AVFrame* frame);
     void fillData(AVFrame* frame);
     // 直接参考ffplay的实现
@@ -47,7 +48,7 @@ private:
     std::vector<AVFrame*> processFrame(AVFrame* frame);
     AVFrame* convertFrame(AVFrame* frame);
     // 将重采样/过滤镜的输出结果推入队列
-    void pushFrames(const std::vector<AVFrame*>& frames, double pts);
+    void pushFrames(const std::vector<AVFrame*>& frames, double& nextPts, float speed);
 
 private:
     TaskQueue<AudioDecodec> taskQueue_;
