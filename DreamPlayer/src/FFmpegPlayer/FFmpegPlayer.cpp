@@ -171,8 +171,7 @@ uint32_t FFmpegPlayer::getHeight() {
     return videoDecodec_ ? videoDecodec_->getHeight() : 0;
 }
 
-void FFmpegPlayer::seek(double targetPos, double /*seekRel*/) {
-    // flush 后新 serial 的首帧尚未更新主时钟，连按时以本次目标为基准。
+void FFmpegPlayer::seek(double targetPos) {
     cacheTime_ = targetPos;
     demuxer_->seek(targetPos);
 }

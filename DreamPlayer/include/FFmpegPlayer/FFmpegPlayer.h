@@ -31,7 +31,7 @@ public:
     [[nodiscard]] uint32_t getWidth() override;
     [[nodiscard]] uint32_t getHeight() override;
 
-    void seek(double targetPos, double seekRel) override;
+    void seek(double targetPos) override;
     [[nodiscard]] int64_t getDuration() const override;
     [[nodiscard]] double getCurrentTime() override;
 

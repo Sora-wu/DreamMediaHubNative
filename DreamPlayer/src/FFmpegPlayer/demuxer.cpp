@@ -37,10 +37,10 @@ bool Demuxer::open(const char* url) {
     fmtCtx_->interrupt_callback = {[](void* opaque) -> int {
         auto& self = *static_cast<Demuxer*>(opaque);
         return self.taskQueue_.isClosed() ||
-               (self.hasPendingSeek() && av_gettime_relative() >= self.readInterruptAfterUs_);
+               (self.hasPendingSeek() && av_gettime_relative() >= self.interruptTime_);
     }, this};
 
-    int res = avformat_open_input(&fmtCtx_, url, nullptr, nullptr);
+    int res = avformat_open_input(&fmtCtx_, url, nullptr, nullptr); // 此函数可能会阻塞，所以下面调用taskQueue_.isClosed()
     if (taskQueue_.isClosed()) {
         return false;
     }
@@ -50,7 +50,7 @@ bool Demuxer::open(const char* url) {
         return false;
     }
 
-    res = avformat_find_stream_info(fmtCtx_, nullptr);
+    res = avformat_find_stream_info(fmtCtx_, nullptr);                  // 此函数可能会阻塞，所以下面调用taskQueue_.isClosed()
     if (res < 0 || taskQueue_.isClosed()) {
         av_log(nullptr, AV_LOG_WARNING, "%s: could not find codec parameters\n", url);
         return false;
@@ -83,31 +83,31 @@ void Demuxer::threadFunc(std::stop_token st) {
     AVPacket pkt{};
     int res = 0;
     const bool seekable = !fmtCtx_->pb || (fmtCtx_->pb->seekable & AVIO_SEEKABLE_NORMAL);
-    int64_t previewDeadlineUs = 0;
+    int64_t seekInterval = 0;
 
     while (!st.stop_requested()) {
         // 给当前 seek 留出解码和显示首帧的时间。暂停、尾帧或渲染停止时仍能跳去新位置。
-        if (previewDeadlineUs && (av_gettime_relative() >= previewDeadlineUs || !mediaClock_.awaitingVideoFrame())) {
-            previewDeadlineUs = 0;
+        if (seekInterval && (av_gettime_relative() >= seekInterval || !mediaClock_.awaitingVideoFrame())) {
+            seekInterval = 0;
         }
-        readInterruptAfterUs_ = seekable ? previewDeadlineUs : INT64_MAX;
-        if (!previewDeadlineUs) {
+        interruptTime_ = seekable ? seekInterval : INT64_MAX;
+        if (!seekInterval) {
             if (auto task = taskQueue_.try_pop()) {
                 while (auto newer = taskQueue_.try_pop()) {
                     task = std::move(newer);       // 总是取最新的
                 }
                 // 慢IO即使没有返回读包循环，仍允许后续seek在超时后打断它。
                 const auto timeoutUs = std::chrono::duration_cast<std::chrono::microseconds>(SEEK_PREVIEW_TIMEOUT).count();
-                readInterruptAfterUs_ = seekable ? av_gettime_relative() + timeoutUs : INT64_MAX;
+                interruptTime_ = seekable ? av_gettime_relative() + timeoutUs : INT64_MAX;
                 (*task)(*this);
-                previewDeadlineUs = av_gettime_relative() + timeoutUs;
+                seekInterval = av_gettime_relative() + timeoutUs;
                 continue;
             }
         }
 
         res = av_read_frame(fmtCtx_, &pkt);
         if (res < 0) {
-            if (st.stop_requested() || (hasPendingSeek() && av_gettime_relative() >= readInterruptAfterUs_)) {
+            if (st.stop_requested() || (hasPendingSeek() && av_gettime_relative() >= interruptTime_)) {
                 continue;
             }
             const bool eof = res == AVERROR_EOF || (!isEof_ && fmtCtx_->pb && avio_feof(fmtCtx_->pb));

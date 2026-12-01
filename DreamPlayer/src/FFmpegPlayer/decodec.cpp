@@ -116,7 +116,7 @@ void Decodec::cleanup()
 bool Decodec::decode(AVFrame* frame) {
     // 先Frame后Packet，两个操作错开，避免更多的AVERROR(EAGAIN)
     int res = AVERROR(EAGAIN);
-    int64_t seekTargetUs = AV_NOPTS_VALUE;
+    int64_t seekTarget = AV_NOPTS_VALUE;
 
     while (true) {
         if (*pktQue_.getSerial() == decodecSerial_) {
@@ -127,14 +127,15 @@ bool Decodec::decode(AVFrame* frame) {
                     if (frame->pts == AV_NOPTS_VALUE) {
                         return true;
                     }
+                    // 仅播放seek后的时间，避免关键帧的影响
                     if (codecCtx_->codec_type == AVMEDIA_TYPE_AUDIO) {
                         frame->pts = av_rescale_q(frame->pts, stream_->time_base, {1, frame->sample_rate});
-                        if (seekTargetUs != AV_NOPTS_VALUE && !trimAudioBefore(frame, seekTargetUs)) {
+                        if (seekTarget != AV_NOPTS_VALUE && !trimAudioBefore(frame, seekTarget)) {
                             continue;
                         }
                     }
-                    else if (seekTargetUs != AV_NOPTS_VALUE &&
-                             av_compare_ts(frame->pts, stream_->time_base, seekTargetUs, AV_TIME_BASE_Q) < 0) {
+                    else if (seekTarget != AV_NOPTS_VALUE &&
+                             av_compare_ts(frame->pts, stream_->time_base, seekTarget, AV_TIME_BASE_Q) < 0) {
                         continue;
                     }
                     return true;
@@ -167,7 +168,7 @@ bool Decodec::decode(AVFrame* frame) {
         } while (*pktQue_.getSerial() != decodecSerial_);
 
         if (packet_->data == flushPkt_.data) {
-            seekTargetUs = packet_->pts;
+            seekTarget = packet_->pts;
             avcodec_flush_buffers(codecCtx_);
             
             std::lock_guard lock(mtx_);

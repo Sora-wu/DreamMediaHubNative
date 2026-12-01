@@ -61,7 +61,7 @@ private:
 private:
     std::jthread thread_;
     TaskQueue<Demuxer> taskQueue_;
-    std::atomic<int64_t> readInterruptAfterUs_ = INT64_MAX;
+    std::atomic<int64_t> interruptTime_ = INT64_MAX;
     OnDemuxFinishedCallback onDemuxFinishedCallback_ = nullptr;
 
     AVFormatContext* fmtCtx_ = nullptr;

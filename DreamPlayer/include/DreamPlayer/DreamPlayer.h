@@ -23,8 +23,7 @@ namespace Dream {
         [[nodiscard]] virtual uint32_t getWidth() = 0;
         [[nodiscard]] virtual uint32_t getHeight() = 0;
 
-        // targetPos 是相对文件起点的绝对秒数。seekRel 为兼容已有调用保留。
-        virtual void seek(double targetPos, double seekRel) = 0;
+        virtual void seek(double targetPos) = 0;
         [[nodiscard]] virtual int64_t getDuration() const = 0;
         [[nodiscard]] virtual double getCurrentTime() = 0;
 
