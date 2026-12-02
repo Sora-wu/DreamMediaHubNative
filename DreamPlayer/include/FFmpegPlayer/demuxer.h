@@ -43,10 +43,10 @@ public:
         return isEof_;
     }
 
-    void startDemux();
+    void start();
     void cancelIO() { taskQueue_.close(); }
     void threadFunc(std::stop_token st);
-    void stopDemux();
+    void stop();
 
     void seek(double targetPos);
     [[nodiscard]] bool hasPendingSeek() const { return !taskQueue_.empty(); }

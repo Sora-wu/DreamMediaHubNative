@@ -8,8 +8,6 @@
 #include <DreamPlayer/define.h>
 #include <DreamPlayer/structs.h>
 
-#include <stop_token>
-
 namespace Dream {
     class DREAM_PLAYER_API DreamPlayer {
     public:
@@ -41,6 +39,8 @@ namespace Dream {
         // 当有seek操作时，会调用回调
         // 由于native只负责解码出帧，清空外部缓存需要注册于此（比如外部音频缓存）
         virtual void setOnSeekCallback(const OnSeekCallback& cb) = 0;
+
+        // 用户层的完成回调需要异步执行，否则会有崩溃现象
         virtual void setOnPlaybackCompletedCallback(const OnPlaybackCompletedCallback& cb) = 0;
 
         virtual void setMasterMode(SyncType syncType) = 0;

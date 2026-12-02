@@ -99,7 +99,7 @@ bool FFmpegPlayer::open(const char* url) {
         videoDecodec_->start();
     }
 
-    demuxer_->startDemux();
+    demuxer_->start();
     cacheTime_ = 0;
     return true;
 }
@@ -144,7 +144,7 @@ void FFmpegPlayer::stop() {
         stopping_ = true;
     }
 
-    demuxer_->stopDemux();
+    demuxer_->stop();
 
     if (audioDecodec_) {
         audioDecodec_->shutdown();

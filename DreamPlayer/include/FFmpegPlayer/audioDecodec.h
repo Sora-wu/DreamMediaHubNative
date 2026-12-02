@@ -7,7 +7,6 @@
 
 #include <FFmpegPlayer/decodec.h>
 #include <FFmpegPlayer/audioSpeedFilter.h>
-#include <FFmpegPlayer/taskQueue.h>
 #include <common/FFmpegPool.hpp>
 
 extern "C" {
@@ -48,15 +47,12 @@ private:
     std::vector<AVFrame*> processFrame(AVFrame* frame);
     AVFrame* convertFrame(AVFrame* frame);
     // 将重采样/过滤镜的输出结果推入队列
-    void pushFrames(const std::vector<AVFrame*>& frames, double& nextPts, float speed);
+    void pushFrames(const std::vector<AVFrame*>& frames, double pts, float speed);
 
 private:
-    TaskQueue<AudioDecodec> taskQueue_;
-
     SwrContext* swrCtx_ = nullptr;
     std::unique_ptr<AudioSpeedFilter> audioSpeedFilter_;
     float speed_ = 1.0f;
-    std::vector<AVFrame*> paddingFrames_;
     MediaClock& mediaClock_;
 
     uint64_t cachedChannelLayout_ = 0;

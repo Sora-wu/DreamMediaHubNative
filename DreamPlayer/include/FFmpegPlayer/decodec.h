@@ -8,6 +8,7 @@
 #include <common/dataHandler.hpp>
 #include <FFmpegPlayer/packetQueue.h>
 #include <DreamPlayer/structs.h>
+#include <FFmpegPlayer/taskQueue.h>
 
 #include <mutex>
 #include <thread>
@@ -82,6 +83,7 @@ protected:
     static void releaseFrame(Frame& frame);
 
 protected:
+    TaskQueue<Decodec> taskQueue_;
     std::jthread thread_;
 
     const AVPacket& flushPkt_;

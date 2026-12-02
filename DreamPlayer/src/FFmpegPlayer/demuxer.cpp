@@ -72,7 +72,7 @@ bool Demuxer::open(const char* url) {
     return true;
 }
 
-void Demuxer::startDemux() {
+void Demuxer::start() {
     thread_ = std::jthread([this](std::stop_token st) {
         threadFunc(st);
     });
@@ -143,7 +143,7 @@ void Demuxer::threadFunc(std::stop_token st) {
     av_log(nullptr, AV_LOG_INFO, "Demuxer exit\n");
 }
 
-void Demuxer::stopDemux() {
+void Demuxer::stop() {
     thread_.request_stop();
     if (thread_.joinable()) {
         thread_.join();

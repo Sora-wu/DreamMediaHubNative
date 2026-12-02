@@ -79,40 +79,28 @@ void AudioDecodec::threadFunc(std::stop_token st) {
     }
 
     uint32_t serial = decodecSerial_;
-    double nextPts = NAN;
-    double inputEndPts = NAN;
     while (!st.stop_requested()) {
-        while (!taskQueue_.empty()) {
-            if (auto task = taskQueue_.try_pop()) {
-                const float previousSpeed = speed_;
-                (*task)(*this);
-                pushFrames(paddingFrames_, nextPts, previousSpeed);
-                paddingFrames_.clear();
-            }
+        while (auto task = taskQueue_.try_pop()) {
+            (*task)(*this);
         }
 
-        if (!decode(frame)) {
-            if (st.stop_requested()) {
-                break;
-            }
-            continue;
+        const bool gotFrame = decode(frame);
+        if (st.stop_requested()) {
+            break;
         }
 
-        const double pts = frame->pts == AV_NOPTS_VALUE ? NAN : static_cast<double>(frame->pts) / frame->sample_rate;
         if (serial != decodecSerial_) {
             serial = decodecSerial_;
-            nextPts = pts;
             swr_free(&swrCtx_);
             resetSpeedFilter();
             audioDiffAvgCount_ = 0;
             audioDiffCum_ = 0.0;
         }
-        // 滤镜可能积累多个输入帧才有输出。按实际输出的采样数推进，输入时间戳跳变时才重新定位。
-        if (std::isnan(nextPts) || std::abs(pts - inputEndPts) > av_q2d(stream_->time_base) + 1.0 / frame->sample_rate) {
-            nextPts = pts;
+        if (!gotFrame) {
+            continue;
         }
-        inputEndPts = pts + static_cast<double>(frame->nb_samples) / frame->sample_rate;
-        pushFrames(processFrame(frame), nextPts, speed_);
+        const double pts = frame->pts == AV_NOPTS_VALUE ? NAN : static_cast<double>(frame->pts) / frame->sample_rate;
+        pushFrames(processFrame(frame), pts, speed_);
     }
 
     av_frame_free(&frame);
@@ -153,9 +141,10 @@ AudioFrame* AudioDecodec::getAudioFrame() {
 }
 
 void AudioDecodec::setSpeed(float speed) {
-    taskQueue_.try_push([this, speed](AudioDecodec&) {
+    taskQueue_.try_push([this, speed](Decodec&) {
         if (!FFUtils::isEqual(speed, speed_)) {
-            speed_ = speed;
+            const float previousSpeed = speed_;
+            std::vector<AVFrame*> paddingFrames;
 
             // flush
             if (audioSpeedFilter_ && audioSpeedFilter_->addFrame(nullptr) >= 0) {
@@ -168,10 +157,20 @@ void AudioDecodec::setSpeed(float speed) {
                         }
                         break;
                     }
-                    paddingFrames_.push_back(out);
+                    paddingFrames.push_back(out);
                 }
             }
 
+            if (decodecSerial_ == *pktQue_.getSerial()) {
+                pushFrames(paddingFrames, decodecTimer_, previousSpeed);
+            }
+            else {
+                // seek 已经换了序号，旧滤镜排出的尾帧只能回收。
+                for (AVFrame* padding : paddingFrames) {
+                    framePool_.put(padding, false);
+                }
+            }
+            speed_ = speed;
             resetSpeedFilter();
         }
     });
@@ -358,11 +357,12 @@ AVFrame* AudioDecodec::convertFrame(AVFrame* frame) {
     return dst;
 }
 
-void AudioDecodec::pushFrames(const std::vector<AVFrame*>& frames, double& nextPts, float speed) {
+void AudioDecodec::pushFrames(const std::vector<AVFrame*>& frames, double pts, float speed) {
     for (AVFrame* f : frames) {
         const double duration = static_cast<double>(f->nb_samples) / f->sample_rate * speed;
-        pushFrame(f, nextPts, duration);
-        nextPts += duration;
+        pushFrame(f, pts, duration);
+        pts += duration;
+        decodecTimer_ = pts;
 
         framePool_.put(f);
     }
