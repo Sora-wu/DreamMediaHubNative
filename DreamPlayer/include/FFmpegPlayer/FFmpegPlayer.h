@@ -10,7 +10,6 @@
 #include <FFmpegPlayer/mediaClock.h>
 
 #include <memory>
-#include <thread>
 #include <mutex>
 
 class Demuxer;
@@ -38,8 +37,8 @@ public:
     float getSpeed() override;
     void setSpeed(double speed) override;
 
-    [[nodiscard]] Dream::VideoFrame* getVideoFrame() override;
-    [[nodiscard]] Dream::AudioFrame* getAudioFrame() override;
+    [[nodiscard]] const Dream::VideoFrame* getVideoFrame() override;
+    [[nodiscard]] const Dream::AudioFrame* getAudioFrame() override;
 
     void updateAudioClock(double pts, uint32_t serial) override;
 

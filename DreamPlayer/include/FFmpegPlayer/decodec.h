@@ -47,7 +47,7 @@ public:
     }
 
     [[nodiscard]] uint64_t getTimer() const {
-        return static_cast<uint64_t>(decodecTimer_);
+        return decodecTimer_;
     }
 
     void handle(void* data) override;
@@ -60,7 +60,7 @@ public:
         isPause_ = isPause;
     }
 
-    [[nodiscard]] Dream::OnSeekCallback& getOnSeekCallback() {
+    [[nodiscard]] Dream::OnSeekCallback getOnSeekCallback() {
         std::lock_guard lock(mtx_);
         return onSeekCallback_;
     }

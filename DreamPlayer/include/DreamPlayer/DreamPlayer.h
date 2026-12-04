@@ -30,8 +30,8 @@ namespace Dream {
         virtual void setSpeed(double speed) = 0;
 
         // 添加令牌，避免调用取帧时阻塞而调用了request_stop
-        [[nodiscard]] virtual VideoFrame* getVideoFrame() = 0;
-        [[nodiscard]] virtual AudioFrame* getAudioFrame() = 0;
+        [[nodiscard]] virtual const VideoFrame* getVideoFrame() = 0;
+        [[nodiscard]] virtual const AudioFrame* getAudioFrame() = 0;
 
         // 由于native只负责解码出帧，音频播放位置需要外部回传
         virtual void updateAudioClock(double pts, uint32_t serial) = 0;

@@ -206,7 +206,7 @@ void FFmpegPlayer::setSpeed(double speed) {
     }
 }
 
-VideoFrame* FFmpegPlayer::getVideoFrame() {
+const VideoFrame* FFmpegPlayer::getVideoFrame() {
     if (!videoDecodec_) {
         return nullptr;
     }
@@ -218,7 +218,7 @@ VideoFrame* FFmpegPlayer::getVideoFrame() {
     return frame;
 }
 
-AudioFrame* FFmpegPlayer::getAudioFrame() {
+const AudioFrame* FFmpegPlayer::getAudioFrame() {
     if (!audioDecodec_) {
         return nullptr;
     }

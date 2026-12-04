@@ -56,11 +56,11 @@ void VideoDecodec::start() {
 }
 
 uint32_t VideoDecodec::getWidth() const {
-    return codecCtx_ ? codecCtx_->width : 0;
+    return videoFrame_.frameWidth;
 }
 
 uint32_t VideoDecodec::getHeight() const {
-    return codecCtx_ ? codecCtx_->height : 0;
+    return videoFrame_.frameHeight;
 }
 
 void VideoDecodec::resetSyncState() {

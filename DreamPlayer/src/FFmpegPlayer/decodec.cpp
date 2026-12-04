@@ -119,6 +119,10 @@ bool Decodec::decode(AVFrame* frame) {
     int64_t seekTarget = AV_NOPTS_VALUE;
 
     while (true) {
+        while (auto task = taskQueue_.try_pop()) {
+            (*task)(*this);
+        }
+
         if (*pktQue_.getSerial() == decodecSerial_) {
             do {
                 res = avcodec_receive_frame(codecCtx_, frame);
@@ -170,11 +174,10 @@ bool Decodec::decode(AVFrame* frame) {
         if (packet_->data == flushPkt_.data) {
             seekTarget = packet_->pts;
             avcodec_flush_buffers(codecCtx_);
-            
-            std::lock_guard lock(mtx_);
             finishedSerial_ = -1;
-            if (onSeekCallback_) {
-                onSeekCallback_(decodecSerial_);
+
+            if (Dream::OnSeekCallback cb = getOnSeekCallback()) {
+                cb(decodecSerial_);
             }
             continue;
         }
