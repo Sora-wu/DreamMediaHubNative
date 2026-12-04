@@ -12,7 +12,7 @@
 
 namespace Dream {
     using OnSeekCallback = std::function<void(uint32_t)>;
-    using OnPlaybackCompletedCallback = std::function<void()>;
+    using OnPlaybackCompletedCallback = std::function<void(int)>;
 
     enum class SyncType {
         AudioMaster,

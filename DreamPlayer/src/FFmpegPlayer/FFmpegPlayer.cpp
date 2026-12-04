@@ -25,8 +25,34 @@ FFmpegPlayer::FFmpegPlayer() {
 
     demuxer_ = std::make_unique<Demuxer>(clock_);
     demuxer_->setNextHandler(this);
-    demuxer_->setOnDemuxStatusChangedCallback([this]() {
-        tryComplete();
+    demuxer_->setOnDemuxStatusChangedCallback([this](int errorCode) {
+        if (errorCode == 0) {
+            tryComplete();
+            return;
+        }
+
+        OnPlaybackCompletedCallback cb;
+        {
+            std::lock_guard lock(mtx_);
+            if (stopping_) {
+                return;
+            }
+
+            cb = onPlaybackCompletedCallback_;
+        }
+
+        clock_.pauseMasterClock();
+
+        if (videoDecodec_) {
+            videoDecodec_->shutdown();
+        }
+        if (audioDecodec_) {
+            audioDecodec_->shutdown();
+        }
+
+        if (cb) {
+            cb(errorCode);
+        }
     });
 
     const AVPacket& flushPkt = demuxer_->getFlushPkt();
@@ -344,6 +370,6 @@ void FFmpegPlayer::tryComplete() {
 
     av_log(nullptr, AV_LOG_INFO, "current media player completed\n");
     if (cb) {
-        cb();
+        cb(0);
     }
 }

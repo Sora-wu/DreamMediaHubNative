@@ -107,22 +107,33 @@ void Demuxer::threadFunc(std::stop_token st) {
 
         res = av_read_frame(fmtCtx_, &pkt);
         if (res < 0) {
-            if (st.stop_requested() || (hasPendingSeek() && av_gettime_relative() >= interruptTime_)) {
-                continue;
-            }
-            const bool eof = res == AVERROR_EOF || (!isEof_ && fmtCtx_->pb && avio_feof(fmtCtx_->pb));
-            if (eof && !isEof_) {
-                pushNullPacket();
-                isEof_ = true;
-                if (onDemuxFinishedCallback_) {
-                    onDemuxFinishedCallback_();
-                }
-            }
-            if (fmtCtx_->pb && fmtCtx_->pb->error) {
+            if (st.stop_requested() || !taskQueue_.isClosed()) {
                 break;
             }
 
-            std::this_thread::sleep_for(10ms);
+            const int ioError = fmtCtx_->pb ? fmtCtx_->pb->error : 0;
+            const bool interrupted = res == AVERROR_EXIT || ioError == AVERROR_EXIT;
+            if (interrupted && hasPendingSeek() && av_gettime_relative() >= interruptTime_) {
+                continue;
+            }
+
+            if (res == AVERROR(EAGAIN)) {
+                std::this_thread::sleep_for(10ms);
+                continue;
+            }
+            if (res == AVERROR_EOF) {
+                if (!isEof_) {
+                    pushNullPacket();
+                    isEof_ = true;
+                    if (onDemuxFinishedCallback_) {
+                        onDemuxFinishedCallback_(0);
+                    }
+                }
+                std::this_thread::sleep_for(10ms);
+                continue;
+            }
+
+            onDemuxFinishedCallback_(res);
             continue;
         }
 

@@ -17,7 +17,7 @@ extern "C" {
     struct AVStream;
 }
 
-using OnDemuxFinishedCallback = std::function<void()>;
+using OnDemuxFinishedCallback = std::function<void(int)>;
 
 class Demuxer : public DataHandler {
 public:
