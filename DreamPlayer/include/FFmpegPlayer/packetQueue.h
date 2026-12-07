@@ -25,10 +25,6 @@ public:
     void close();
     void reopen();
 
-    void setSerial(uint32_t serial) {
-        serial_ = serial;
-    }
-
     [[nodiscard]] const std::atomic<uint32_t>* getSerial() const {
         return &serial_;
     }

@@ -56,12 +56,13 @@ FFmpegPlayer::FFmpegPlayer() {
     });
 
     const AVPacket& flushPkt = demuxer_->getFlushPkt();
-    videoDecodec_ = std::make_unique<VideoDecodec>(flushPkt, clock_, FRAME_VIDEO_SIZE);
-    videoDecodec_->setOnDecodecStatusChangedCallback([this]() {
+    const uint32_t& serial = demuxer_->getSerial();
+    videoDecodec_ = std::make_unique<VideoDecodec>(flushPkt, serial, clock_, FRAME_VIDEO_SIZE);
+    videoDecodec_->setOnDecodecStatusChangedCallback([this] {
         tryComplete();
     });
-    audioDecodec_ = std::make_unique<AudioDecodec>(flushPkt, clock_, FRAME_AUDIO_SIZE);
-    audioDecodec_->setOnDecodecStatusChangedCallback([this]() {
+    audioDecodec_ = std::make_unique<AudioDecodec>(flushPkt, serial, clock_, FRAME_AUDIO_SIZE);
+    audioDecodec_->setOnDecodecStatusChangedCallback([this] {
         tryComplete();
     });
 }
@@ -114,9 +115,8 @@ bool FFmpegPlayer::open(const char* url) {
         return false;
     }
 
-    const auto* videoPktQueSerial = videoDecodec_ ? videoDecodec_->getPktQueSerial() : nullptr;
-    const auto* audioPktQueSerial = audioDecodec_ ? audioDecodec_->getPktQueSerial() : nullptr;
-    clock_.initClock(videoPktQueSerial, audioPktQueSerial);
+    const uint32_t& serial = demuxer_->getSerial();
+    clock_.initClock(serial, videoDecodec_->isOpen(), audioDecodec_->isOpen());
 
     if (audioDecodec_) {
         audioDecodec_->start();
@@ -171,22 +171,19 @@ void FFmpegPlayer::stop() {
     }
 
     demuxer_->stop();
+    demuxer_->setOnSeekCallback(nullptr);
 
     if (audioDecodec_) {
         audioDecodec_->shutdown();
         audioDecodec_->stop();
-        audioDecodec_->setOnSeekCallback(nullptr);
     }
 
     if (videoDecodec_) {
         videoDecodec_->shutdown();
         videoDecodec_->stop();
-        videoDecodec_->setOnSeekCallback(nullptr);
     }
 
     setOnPlaybackCompletedCallback(nullptr);
-
-    clock_.initClock(nullptr, nullptr);
 }
 
 uint32_t FFmpegPlayer::getWidth() {
@@ -261,29 +258,7 @@ void FFmpegPlayer::updateAudioClock(double pts, uint32_t serial) {
 }
 
 void FFmpegPlayer::setOnSeekCallback(const OnSeekCallback& cb) {
-    // 先清理回掉，后面再设置
-    if (videoDecodec_) {
-        videoDecodec_->setOnSeekCallback(nullptr);
-    }
-    if (audioDecodec_) {
-        audioDecodec_->setOnSeekCallback(nullptr);
-    }
-
-    if (!cb) {
-        return;
-    }
-
-    const SyncType masterMode = clock_.getMasterMode();
-    if (masterMode == SyncType::VideoMaster && videoDecodec_) {
-        videoDecodec_->setOnSeekCallback(cb);
-        return;
-    }
-    if (masterMode == SyncType::AudioMaster && audioDecodec_) {
-        audioDecodec_->setOnSeekCallback(cb);
-        return;
-    }
-
-    av_log(nullptr, AV_LOG_WARNING, "setOnSeekCallback failed, no available master track\n");
+    demuxer_->setOnSeekCallback(cb);
 }
 
 void FFmpegPlayer::setOnPlaybackCompletedCallback(const OnPlaybackCompletedCallback& cb) {
@@ -297,16 +272,7 @@ void FFmpegPlayer::setMasterMode(SyncType syncType) {
         return;
     }
 
-    OnSeekCallback cb = nullptr;
-    if (currentMode == SyncType::VideoMaster && videoDecodec_) {
-        cb = videoDecodec_->getOnSeekCallback();
-    }
-    else if (currentMode == SyncType::AudioMaster && audioDecodec_) {
-        cb = audioDecodec_->getOnSeekCallback();
-    }
-
     clock_.setMasterMode(syncType);
-    setOnSeekCallback(cb);
 }
 
 SyncType FFmpegPlayer::getMasterMode() const {

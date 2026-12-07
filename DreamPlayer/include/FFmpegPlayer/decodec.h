@@ -6,9 +6,10 @@
 #pragma once
 
 #include <common/dataHandler.hpp>
-#include <FFmpegPlayer/packetQueue.h>
-#include <DreamPlayer/structs.h>
+#include <common/FFmpegPool.hpp>
+#include <common/ffcore.hpp>
 #include <FFmpegPlayer/taskQueue.h>
+#include <DreamPlayer/structs.h>
 
 #include <mutex>
 #include <thread>
@@ -20,11 +21,17 @@ struct Frame {
     double duration{};
 };
 
+struct Packet {
+    AVPacket pkt{};
+    uint32_t serial = 0;
+};
+
 using OnDecodecFinishedCallback = std::function<void()>;
 
 class Decodec : public DataHandler {
 public:
-    explicit Decodec(const AVPacket& flushPkt, std::size_t frameQueueSize) : flushPkt_(flushPkt), frameQue_(frameQueueSize) {}
+    explicit Decodec(const AVPacket& flushPkt, const uint32_t& serial, std::size_t frameQueueSize)
+        : flushPkt_(flushPkt), serial_(serial), frameQue_(frameQueueSize) {}
     ~Decodec() override {
         Decodec::cleanup();
     }
@@ -42,10 +49,6 @@ public:
         return streamIndex_;
     }
 
-    [[nodiscard]] const std::atomic<uint32_t>* getPktQueSerial() const {
-        return pktQue_.getSerial();
-    }
-
     [[nodiscard]] uint64_t getTimer() const {
         return decodecTimer_;
     }
@@ -54,19 +57,10 @@ public:
 
     void shutdown();
 
-    [[nodiscard]] bool isDecodeFinished();
+    [[nodiscard]] bool isDecodeFinished() const;
     [[nodiscard]] bool hasBufferedFrames() const;
     void setPause(bool isPause) {
         isPause_ = isPause;
-    }
-
-    [[nodiscard]] Dream::OnSeekCallback getOnSeekCallback() {
-        std::lock_guard lock(mtx_);
-        return onSeekCallback_;
-    }
-    void setOnSeekCallback(const Dream::OnSeekCallback& cb) {
-        std::lock_guard lock(mtx_);
-        onSeekCallback_ = cb;
     }
 
     void setOnDecodecStatusChangedCallback(const OnDecodecFinishedCallback& cb) {
@@ -80,15 +74,17 @@ protected:
     [[nodiscard]] virtual bool decode(AVFrame* frame);
     void pushFrame(AVFrame* frame, double pts, double duration);
     bool acquireFrame(Frame& out);
-    static void releaseFrame(Frame& frame);
+    void releaseFrame(Frame& frame);
 
 protected:
     TaskQueue<Decodec> taskQueue_;
     std::jthread thread_;
 
     const AVPacket& flushPkt_;
-    PacketQueue pktQue_{flushPkt_};
+    AVFramePool framePool_;
+    ConcurrentQueue<Packet> pktQue_;
     ConcurrentQueue<Frame> frameQue_;
+    const uint32_t& serial_;
     std::mutex mtx_{};
 
     AVCodecContext* codecCtx_ = nullptr;
@@ -102,6 +98,5 @@ protected:
 
     std::atomic<bool> isPause_ = true;
 
-    Dream::OnSeekCallback onSeekCallback_ = nullptr;
     OnDecodecFinishedCallback onDecodecFinishedCallback_ = nullptr;
 };

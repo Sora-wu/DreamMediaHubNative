@@ -21,8 +21,8 @@ class MediaClock;
 
 class AudioDecodec : public Decodec {
 public:
-    AudioDecodec(const AVPacket& flushPkt, MediaClock& clock, std::size_t frameQueueSize)
-        : Decodec(flushPkt, frameQueueSize), mediaClock_(clock) {}
+    AudioDecodec(const AVPacket& flushPkt, const uint32_t& serial, MediaClock& clock, std::size_t frameQueueSize)
+        : Decodec(flushPkt, serial, frameQueueSize), mediaClock_(clock) {}
     ~AudioDecodec() override;
 
     bool openCodec(int streamIndex, AVStream* stream) override;

@@ -161,7 +161,7 @@ void AudioDecodec::setSpeed(float speed) {
                 }
             }
 
-            if (decodecSerial_ == *pktQue_.getSerial()) {
+            if (decodecSerial_ == serial_) {
                 pushFrames(paddingFrames, decodecTimer_, previousSpeed);
             }
             else {

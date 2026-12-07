@@ -69,7 +69,7 @@ void VideoDecodec::resetSyncState() {
 }
 
 VideoFrame* VideoDecodec::getVideoFrame() {
-    if (heldFrame_.frame && heldFrame_.serial != *pktQue_.getSerial()) {
+    if (heldFrame_.frame && heldFrame_.serial != serial_) {
         resetSyncState();
     }
     for (;;) {

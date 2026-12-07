@@ -79,7 +79,11 @@ void Decodec::start() {
 }
 
 void Decodec::handle(void* data) {
-    pktQue_.push(static_cast<AVPacket*>(data));
+    AVPacket* pkt = static_cast<AVPacket*>(data);
+    Packet packet{};
+    av_packet_ref(&packet.pkt, pkt);
+    packet.serial = serial_;
+    pktQue_.push(packet);
 }
 
 void Decodec::shutdown() {
@@ -123,7 +127,7 @@ bool Decodec::decode(AVFrame* frame) {
             (*task)(*this);
         }
 
-        if (*pktQue_.getSerial() == decodecSerial_) {
+        if (serial_ == decodecSerial_) {
             do {
                 res = avcodec_receive_frame(codecCtx_, frame);
                 if (res >= 0) {
@@ -166,19 +170,15 @@ bool Decodec::decode(AVFrame* frame) {
             decodecSerial_ = serial;
             av_packet_move_ref(packet_, &pkt);
 
-            if (*pktQue_.getSerial() != decodecSerial_) {
+            if (serial_ != decodecSerial_) {
                 av_packet_unref(packet_);
             }
-        } while (*pktQue_.getSerial() != decodecSerial_);
+        } while (serial_ != decodecSerial_);
 
         if (packet_->data == flushPkt_.data) {
             seekTarget = packet_->pts;
             avcodec_flush_buffers(codecCtx_);
             finishedSerial_ = -1;
-
-            if (Dream::OnSeekCallback cb = getOnSeekCallback()) {
-                cb(decodecSerial_);
-            }
             continue;
         }
 
@@ -191,8 +191,7 @@ bool Decodec::decode(AVFrame* frame) {
 }
 
 void Decodec::pushFrame(AVFrame* frame, double pts, double duration) {
-    // TODO: 对象池优化
-    AVFrame* dup = av_frame_alloc();
+    AVFrame* dup = framePool_.get();
     if (!dup || av_frame_ref(dup, frame) < 0) {
         av_frame_free(&dup);
         return;
@@ -204,7 +203,9 @@ void Decodec::pushFrame(AVFrame* frame, double pts, double duration) {
     f.pts = pts;
     f.duration = duration;
 
-    frameQue_.push(f);
+    if (!frameQue_.push(f)) {
+        framePool_.put(dup);
+    }
 }
 
 bool Decodec::acquireFrame(Frame& out) {
@@ -214,7 +215,7 @@ bool Decodec::acquireFrame(Frame& out) {
             return false;
         }
 
-        if (frameOpt->serial != *pktQue_.getSerial()) {
+        if (frameOpt->serial != serial_) {
             releaseFrame(*frameOpt);
             decodeTimerValid_ = false;
             continue;
@@ -230,13 +231,12 @@ void Decodec::releaseFrame(Frame& frame) {
         return;
     }
 
-    av_frame_unref(frame.frame);
-    av_frame_free(&frame.frame);
+    framePool_.put(frame.frame);
     frame = {};
 }
 
-bool Decodec::isDecodeFinished() {
-    return finishedSerial_ == *pktQue_.getSerial();
+bool Decodec::isDecodeFinished() const {
+    return finishedSerial_ == serial_;
 }
 
 bool Decodec::hasBufferedFrames() const {

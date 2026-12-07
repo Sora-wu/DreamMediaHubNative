@@ -107,7 +107,7 @@ void Demuxer::threadFunc(std::stop_token st) {
 
         res = av_read_frame(fmtCtx_, &pkt);
         if (res < 0) {
-            if (st.stop_requested() || !taskQueue_.isClosed()) {
+            if (st.stop_requested() || taskQueue_.isClosed()) {
                 break;
             }
 
@@ -181,11 +181,17 @@ void Demuxer::seek(double targetPos) {
         }
         else {
             isEof_ = false;
+            ++serial_;
             // PacketQueue 按值复制 flush 包，目标时间随本次 serial 进入各解码线程。
             flushPkt_.pts = targetUs;
             for (auto stream : streams_) {
                 flushPkt_.stream_index = stream->index;
                 handle(&flushPkt_);
+            }
+
+            Dream::OnSeekCallback cb = getOnSeekCallback();
+            if (cb) {
+                cb(serial_);
             }
 
             av_log(nullptr, AV_LOG_INFO, "demuxer seek to %f\n", targetPos);

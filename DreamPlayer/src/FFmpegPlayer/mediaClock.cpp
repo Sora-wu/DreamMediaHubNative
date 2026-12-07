@@ -9,17 +9,17 @@
 using namespace Dream;
 
 ///////////////////////////Clock///////////////////////////////////////////
-void MediaClock::Clock::init(const std::atomic<uint32_t>* qSerial) {
+void MediaClock::Clock::initClock(const uint32_t& ser) {
     pts = NAN;
     lastUpdatedTime = CURRENT_TIME;
     speed = 1.0;
     paused = false;
     serial = 0;
-    queSerial = qSerial;
+    pSerial = &ser;
 }
 
 double MediaClock::Clock::getTime() const {
-    if (!queSerial || *queSerial != serial) {
+    if (*pSerial != serial) {
         return NAN;
     }
 
@@ -58,13 +58,13 @@ void MediaClock::setMasterMode(SyncType mode) {
     syncType_ = mode;
 }
 
-void MediaClock::initClock(const std::atomic<uint32_t>* videoPktQueSerial, const std::atomic<uint32_t>* audioPktQueSerial) {
+void MediaClock::initClock(const uint32_t& serial, bool videoClockAvailable, bool audioClockAvailable) {
     std::lock_guard lock(mutex_);
-    videoClockAvailable_ = videoPktQueSerial ? true : false;
-    audioClockAvailable_ = audioPktQueSerial ? true : false;
+    videoClockAvailable_ = videoClockAvailable;
+    audioClockAvailable_ = audioClockAvailable;
 
-    videoClock_.init(videoPktQueSerial);
-    audioClock_.init(audioPktQueSerial);
+    videoClock_.initClock(serial);
+    audioClock_.initClock(serial);
 }
 
 double MediaClock::getMasterClock() const {
@@ -83,7 +83,7 @@ double MediaClock::getVideoClock() const {
 
 bool MediaClock::awaitingVideoFrame() const {
     std::lock_guard lock(mutex_);
-    return videoClock_.queSerial && videoClock_.serial != *videoClock_.queSerial;
+    return videoClock_.pSerial && videoClock_.serial != *videoClock_.pSerial;
 }
 
 double MediaClock::getAudioClock() const {

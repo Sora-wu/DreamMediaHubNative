@@ -15,8 +15,8 @@ class MediaClock;
 
 class VideoDecodec : public Decodec {
 public:
-    VideoDecodec(const AVPacket& flushPkt, MediaClock& clock, std::size_t frameQueueSize)
-        : Decodec(flushPkt, frameQueueSize), mediaClock_(clock) {}
+    VideoDecodec(const AVPacket& flushPkt, const uint32_t& serial, MediaClock& clock, std::size_t frameQueueSize)
+        : Decodec(flushPkt, serial, frameQueueSize), mediaClock_(clock) {}
     ~VideoDecodec() override;
 
     bool openCodec(int streamIndex, AVStream* stream, AVFormatContext& input);

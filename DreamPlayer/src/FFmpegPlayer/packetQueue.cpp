@@ -19,13 +19,16 @@ void PacketQueue::push(AVPacket* pkt) {
     }
     packet.serial = serial_;
 
+    if (!que_.push(packet)) {
+        av_packet_unref(pkt);
+        return;
+    }
+
     {
         std::lock_guard lock(mutex_);
         duration_ += pkt->duration;
         packetSize_ += pkt->size + sizeof(Packet);
     }
-
-    que_.push(packet);
 }
 
 std::optional<Packet> PacketQueue::pop() {
