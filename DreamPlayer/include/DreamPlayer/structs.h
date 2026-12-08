@@ -23,6 +23,7 @@ namespace Dream {
         uint32_t frameWidth{};
         uint32_t frameHeight{};
         double picWidthHeightRatio{};
+        uint32_t serial{};
 
         // [3]为预留
         char* data[4]{};

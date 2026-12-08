@@ -95,6 +95,7 @@ VideoFrame* VideoDecodec::getVideoFrame() {
 
         double delay = 0;
         frameQue_.visit_front([&](const Frame& next) {
+            av_log(nullptr, AV_LOG_INFO,"pts: %lf serial=%d\n", next.pts, next.serial);
             delay = calcDelay(getFrameDuration(heldFrame_, next));
         });
 
@@ -106,7 +107,6 @@ VideoFrame* VideoDecodec::getVideoFrame() {
 
         // 没有到达新帧的播放时间，使用老帧
         if (time < decodecTimer_ + delay || isPause_) {
-            // fillData(heldFrame_.frame, videoFrame);
             return &videoFrame_;
         }
 
@@ -226,6 +226,7 @@ bool VideoDecodec::fillData(AVFrame* frame) {
     const int height = frame->height;
 
     videoFrame_.picWidthHeightRatio = frame->sample_aspect_ratio.den == 0 ? 0 : av_q2d(frame->sample_aspect_ratio);
+    videoFrame_.serial = decodecSerial_;
 
     int outLinesize[4]{};
     if (av_image_fill_linesizes(outLinesize, PIXEL_FORMAT, width) < 0) {

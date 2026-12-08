@@ -86,6 +86,15 @@ void Decodec::handle(void* data) {
     pktQue_.push(packet);
 }
 
+void Decodec::flush() {
+    while (auto pktOpt = pktQue_.try_pop()) {
+        av_packet_unref(&pktOpt->pkt);
+    }
+    while (auto frameOpt = frameQue_.try_pop()) {
+        releaseFrame(*frameOpt);
+    }
+}
+
 void Decodec::shutdown() {
     pktQue_.close();
     frameQue_.close();
