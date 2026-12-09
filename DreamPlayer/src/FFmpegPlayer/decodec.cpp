@@ -49,7 +49,7 @@ bool Decodec::openCodec(int streamIndex, AVStream* stream) {
         return false;
     }
 
-    stream_ =  stream;
+    stream_ = stream;
     packet_ = av_packet_alloc();
     if (!packet_) {
         avcodec_free_context(&codecCtx_);
@@ -93,6 +93,8 @@ void Decodec::flush() {
     while (auto frameOpt = frameQue_.try_pop()) {
         releaseFrame(*frameOpt);
     }
+
+    avcodec_flush_buffers(codecCtx_);
 }
 
 void Decodec::shutdown() {
@@ -185,8 +187,9 @@ bool Decodec::decode(AVFrame* frame) {
         } while (serial_ != decodecSerial_);
 
         if (packet_->data == flushPkt_.data) {
+            av_log(nullptr, AV_LOG_INFO, "test\n");
             seekTarget = packet_->pts;
-            avcodec_flush_buffers(codecCtx_);
+            // avcodec_flush_buffers(codecCtx_);
             finishedSerial_ = -1;
             continue;
         }

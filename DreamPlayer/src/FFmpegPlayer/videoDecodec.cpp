@@ -55,6 +55,11 @@ void VideoDecodec::start() {
     FFUtils::setThreadName(thread_, "video thread");
 }
 
+void VideoDecodec::flush() {
+    Decodec::flush();
+    releaseFrame(heldFrame_);
+}
+
 uint32_t VideoDecodec::getWidth() const {
     return videoFrame_.frameWidth;
 }
@@ -95,7 +100,6 @@ VideoFrame* VideoDecodec::getVideoFrame() {
 
         double delay = 0;
         frameQue_.visit_front([&](const Frame& next) {
-            av_log(nullptr, AV_LOG_INFO,"pts: %lf serial=%d\n", next.pts, next.serial);
             delay = calcDelay(getFrameDuration(heldFrame_, next));
         });
 

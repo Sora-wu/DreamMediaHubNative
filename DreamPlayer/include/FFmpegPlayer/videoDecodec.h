@@ -23,6 +23,8 @@ public:
     void reopen() override;
     void start() override;
 
+    void flush() override;
+
     uint32_t getWidth() const;
     uint32_t getHeight() const;
 

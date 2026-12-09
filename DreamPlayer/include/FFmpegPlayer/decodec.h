@@ -55,7 +55,7 @@ public:
 
     void handle(void* data) override;
 
-    void flush();
+    virtual void flush();
     void shutdown();
 
     [[nodiscard]] bool isDecodeFinished() const;
