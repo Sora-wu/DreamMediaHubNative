@@ -14,6 +14,12 @@
 #include <mutex>
 #include <thread>
 
+enum class PacketType {
+    DATA = 0,
+    PACKET_EOF = 1,
+    FLUSH = 2
+};
+
 struct Frame {
     AVFrame* frame{};
     uint32_t serial{};
@@ -23,6 +29,8 @@ struct Frame {
 
 struct Packet {
     AVPacket pkt{};
+    PacketType type = PacketType::DATA;
+    int64_t target = AV_NOPTS_VALUE;
     uint32_t serial = 0;
 };
 
@@ -55,7 +63,7 @@ public:
 
     void handle(void* data) override;
 
-    virtual void flush();
+    void flush();
     void shutdown();
 
     [[nodiscard]] bool isDecodeFinished() const;
@@ -90,7 +98,6 @@ protected:
 
     AVCodecContext* codecCtx_ = nullptr;
     AVStream* stream_ = nullptr;
-    AVPacket* packet_ = nullptr;
     int streamIndex_ = -1;
     std::atomic<uint32_t> decodecSerial_ = 0;
     std::atomic<int> finishedSerial_ = -1;

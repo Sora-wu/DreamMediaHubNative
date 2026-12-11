@@ -12,6 +12,7 @@
 using namespace Dream;
 
 namespace {
+    constexpr int64_t SEEK_PREVIEW_SPACING_US = 40000;
     constexpr AVPixelFormat PIXEL_FORMAT = AV_PIX_FMT_YUV420P;
     constexpr double SYNC_THRESHOLD_MIN = 0.04;
     constexpr double SYNC_THRESHOLD_MAX = 0.1;
@@ -46,6 +47,7 @@ bool VideoDecodec::openCodec(int streamIndex, AVStream* stream, AVFormatContext&
 }
 
 void VideoDecodec::reopen() {
+    nextPreviewUs_ = 0;
     resetSyncState();
     Decodec::reopen();
 }
@@ -53,11 +55,6 @@ void VideoDecodec::reopen() {
 void VideoDecodec::start() {
     Decodec::start();
     FFUtils::setThreadName(thread_, "video thread");
-}
-
-void VideoDecodec::flush() {
-    Decodec::flush();
-    releaseFrame(heldFrame_);
 }
 
 uint32_t VideoDecodec::getWidth() const {
@@ -79,6 +76,15 @@ VideoFrame* VideoDecodec::getVideoFrame() {
     }
     for (;;) {
         if (!heldFrame_.frame) {
+            if (av_gettime_relative() < nextPreviewUs_) {
+                bool nextIsPreview = false;
+                frameQue_.visit_front([&](const Frame& next) {
+                    nextIsPreview = next.serial != videoFrame_.serial;
+                });
+                if (nextIsPreview) {
+                    return &videoFrame_;
+                }
+            }
             Frame frame{};
             if (!acquireFrame(frame)) {
                 return &videoFrame_;
@@ -88,6 +94,10 @@ VideoFrame* VideoDecodec::getVideoFrame() {
             decodecTimer_ = CURRENT_TIME;
             decodeTimerValid_ = true;
             if (fillData(heldFrame_.frame)) {
+                if (heldFrame_.serial != videoFrame_.serial) {
+                    nextPreviewUs_ = av_gettime_relative() + SEEK_PREVIEW_SPACING_US;
+                }
+                videoFrame_.serial = heldFrame_.serial;
                 if (!isnan(heldFrame_.pts)) {
                     mediaClock_.setVideoClock(heldFrame_.pts, heldFrame_.serial, decodecTimer_);
                 }
@@ -230,7 +240,6 @@ bool VideoDecodec::fillData(AVFrame* frame) {
     const int height = frame->height;
 
     videoFrame_.picWidthHeightRatio = frame->sample_aspect_ratio.den == 0 ? 0 : av_q2d(frame->sample_aspect_ratio);
-    videoFrame_.serial = decodecSerial_;
 
     int outLinesize[4]{};
     if (av_image_fill_linesizes(outLinesize, PIXEL_FORMAT, width) < 0) {

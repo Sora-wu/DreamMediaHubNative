@@ -183,9 +183,6 @@ void Demuxer::seek(double targetPos) {
             isEof_ = false;
             ++serial_;
 
-            Dream::OnSeekCallback cb = getOnSeekCallback();
-            cb(serial_);
-
             flushPkt_.pts = targetUs;
             for (auto stream : streams_) {
                 flushPkt_.stream_index = stream->index;
@@ -197,6 +194,11 @@ void Demuxer::seek(double targetPos) {
             // seek成功更新时钟
             mediaClock_.setAudioClock(targetPos, CURRENT_TIME);
             mediaClock_.setVideoClock(targetPos, CURRENT_TIME);
+
+            Dream::OnSeekCallback cb = getOnSeekCallback();
+            if (cb) {
+                cb(serial_);
+            }
         }
     });
 }

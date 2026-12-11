@@ -23,8 +23,6 @@ public:
     void reopen() override;
     void start() override;
 
-    void flush() override;
-
     uint32_t getWidth() const;
     uint32_t getHeight() const;
 
@@ -47,6 +45,7 @@ private:
     AVFormatContext* input_ = nullptr;
     MediaClock& mediaClock_;
 
+    int64_t nextPreviewUs_ = 0;
     Frame heldFrame_{};
     Dream::VideoFrame videoFrame_{};
     double maxFrameDuration_ = 3600.0;

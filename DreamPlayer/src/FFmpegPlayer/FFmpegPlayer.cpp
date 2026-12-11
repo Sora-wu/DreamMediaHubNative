@@ -258,18 +258,7 @@ void FFmpegPlayer::updateAudioClock(double pts, uint32_t serial) {
 }
 
 void FFmpegPlayer::setOnSeekCallback(const OnSeekCallback& cb) {
-    demuxer_->setOnSeekCallback([cb, this](uint32_t serial) {
-        if (videoDecodec_) {
-            videoDecodec_->flush();
-        }
-        if (audioDecodec_) {
-            audioDecodec_->flush();
-        }
-
-        if (cb) {
-            cb(serial);
-        }
-    });
+    demuxer_->setOnSeekCallback(cb);
 }
 
 void FFmpegPlayer::setOnPlaybackCompletedCallback(const OnPlaybackCompletedCallback& cb) {

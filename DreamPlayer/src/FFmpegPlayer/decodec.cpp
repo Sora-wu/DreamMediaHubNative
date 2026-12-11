@@ -5,6 +5,12 @@
 
 #include <FFmpegPlayer/decodec.h>
 
+#include <algorithm>
+
+extern "C" {
+#include <libavutil/cpu.h>
+}
+
 namespace {
     // 音频 PTS 已换算为采样点；跨过目标的那一帧只保留目标之后的样本。
     bool trimAudioBefore(AVFrame* frame, int64_t targetUs) {
@@ -43,6 +49,10 @@ bool Decodec::openCodec(int streamIndex, AVStream* stream) {
         av_log(nullptr, AV_LOG_FATAL, "avcodec_parameters_to_context fail!");
     }
 
+    if (codecCtx_->codec_type == AVMEDIA_TYPE_VIDEO && codec->capabilities & AV_CODEC_CAP_FRAME_THREADS) {
+        codecCtx_->thread_count = std::clamp(av_cpu_count(), 1, 4);
+    }
+
     res = avcodec_open2(codecCtx_, codec, nullptr);
     if (res < 0) {
         av_log(nullptr, AV_LOG_FATAL, "avcodec_open2 fail! codec_id: %d", stream->codecpar->codec_id);
@@ -50,11 +60,6 @@ bool Decodec::openCodec(int streamIndex, AVStream* stream) {
     }
 
     stream_ = stream;
-    packet_ = av_packet_alloc();
-    if (!packet_) {
-        avcodec_free_context(&codecCtx_);
-        return false;
-    }
     streamIndex_ = streamIndex;
     isPause_ = false;
 
@@ -81,8 +86,19 @@ void Decodec::start() {
 void Decodec::handle(void* data) {
     AVPacket* pkt = static_cast<AVPacket*>(data);
     Packet packet{};
-    av_packet_ref(&packet.pkt, pkt);
     packet.serial = serial_;
+    if (pkt == &flushPkt_) {
+        flush();
+        packet.type = PacketType::FLUSH;
+        packet.target = pkt->pts;
+    }
+    else if (!pkt->data && pkt->size == 0) {
+        packet.type = PacketType::PACKET_EOF;
+    }
+    else {
+        av_packet_ref(&packet.pkt, pkt);
+    }
+
     pktQue_.push(packet);
 }
 
@@ -93,8 +109,6 @@ void Decodec::flush() {
     while (auto frameOpt = frameQue_.try_pop()) {
         releaseFrame(*frameOpt);
     }
-
-    avcodec_flush_buffers(codecCtx_);
 }
 
 void Decodec::shutdown() {
@@ -109,19 +123,12 @@ void Decodec::stop() {
     }
 }
 
-void Decodec::cleanup()
-{
+void Decodec::cleanup() {
     std::lock_guard lock(mtx_);
 
     if (codecCtx_) {
         avcodec_free_context(&codecCtx_);
         codecCtx_ = nullptr;
-    }
-
-    if (packet_) {
-        av_packet_unref(packet_);
-        av_packet_free(&packet_);
-        packet_ = nullptr;
     }
 
     streamIndex_ = -1;
@@ -138,67 +145,68 @@ bool Decodec::decode(AVFrame* frame) {
             (*task)(*this);
         }
 
-        if (serial_ == decodecSerial_) {
-            do {
-                res = avcodec_receive_frame(codecCtx_, frame);
-                if (res >= 0) {
-                    frame->pts = frame->best_effort_timestamp;
-                    if (frame->pts == AV_NOPTS_VALUE) {
-                        return true;
-                    }
-                    // 仅播放seek后的时间，避免关键帧的影响
-                    if (codecCtx_->codec_type == AVMEDIA_TYPE_AUDIO) {
-                        frame->pts = av_rescale_q(frame->pts, stream_->time_base, {1, frame->sample_rate});
-                        if (seekTarget != AV_NOPTS_VALUE && !trimAudioBefore(frame, seekTarget)) {
-                            continue;
-                        }
-                    }
-                    else if (seekTarget != AV_NOPTS_VALUE &&
-                             av_compare_ts(frame->pts, stream_->time_base, seekTarget, AV_TIME_BASE_Q) < 0) {
+        if (serial_ == decodecSerial_ && decodecSerial_ != finishedSerial_) {
+            res = avcodec_receive_frame(codecCtx_, frame);
+            if (res == 0) {
+                frame->pts = frame->best_effort_timestamp;
+                if (frame->pts == AV_NOPTS_VALUE) {
+                    if (seekTarget != AV_NOPTS_VALUE) {
                         continue;
                     }
                     return true;
                 }
-                if (res == AVERROR_EOF) {
-                    finishedSerial_ = decodecSerial_;
-                    avcodec_flush_buffers(codecCtx_);
-                    if (onDecodecFinishedCallback_) {
-                        onDecodecFinishedCallback_();
+                // 仅播放seek后的时间，避免关键帧的影响
+                if (codecCtx_->codec_type == AVMEDIA_TYPE_AUDIO) {
+                    frame->pts = av_rescale_q(frame->pts, stream_->time_base, {1, frame->sample_rate});
+                    if (seekTarget != AV_NOPTS_VALUE && !trimAudioBefore(frame, seekTarget)) {
+                        continue;
                     }
-
-                    return false;
                 }
-            } while (res != AVERROR(EAGAIN));
-        }
+                else if (seekTarget != AV_NOPTS_VALUE &&
+                    av_compare_ts(frame->pts, stream_->time_base, seekTarget, AV_TIME_BASE_Q) < 0) {
+                    continue;
+                }
 
-        do {
-            std::optional<Packet> packetOpt = pktQue_.pop();
-            if (!packetOpt) {
+                seekTarget = AV_NOPTS_VALUE;
+                return true;
+            }
+
+            if (res == AVERROR_EOF) {
+                finishedSerial_ = decodecSerial_;
+                avcodec_flush_buffers(codecCtx_);
+                if (onDecodecFinishedCallback_) {
+                    onDecodecFinishedCallback_();
+                }
+
                 return false;
             }
+        }
 
-            auto& [pkt, serial] = *packetOpt;
-            decodecSerial_ = serial;
-            av_packet_move_ref(packet_, &pkt);
+        std::optional<Packet> packetOpt = pktQue_.pop();
+        if (!packetOpt) {
+            return false;
+        }
+        Packet& packet = *packetOpt;
+        if (packet.serial != serial_) {
+            // 阻塞在pop()期间可能又发生了seek
+            av_packet_unref(&packet.pkt);
+            continue;
+        }
 
-            if (serial_ != decodecSerial_) {
-                av_packet_unref(packet_);
-            }
-        } while (serial_ != decodecSerial_);
-
-        if (packet_->data == flushPkt_.data) {
-            av_log(nullptr, AV_LOG_INFO, "test\n");
-            seekTarget = packet_->pts;
-            // avcodec_flush_buffers(codecCtx_);
+        if (packet.type == PacketType::FLUSH) {
+            seekTarget = packet.target;
+            avcodec_flush_buffers(codecCtx_);
+            decodecSerial_ = packet.serial;
             finishedSerial_ = -1;
             continue;
         }
 
-        if (AVERROR(EAGAIN) == avcodec_send_packet(codecCtx_, packet_)) {
-            av_log(nullptr, AV_LOG_WARNING, "avcodec_send_packet returns EAGAIN\n");
+        const AVPacket* pkt = packet.type == PacketType::PACKET_EOF ? nullptr : &packet.pkt;
+        if (avcodec_send_packet(codecCtx_, pkt) < 0) {
+            av_log(nullptr, AV_LOG_WARNING, "avcodec_send_packet returns error\n");
         }
 
-        av_packet_unref(packet_);
+        av_packet_unref(&packet.pkt);
     }
 }
 
