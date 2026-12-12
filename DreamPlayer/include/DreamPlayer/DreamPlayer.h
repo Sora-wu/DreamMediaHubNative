@@ -18,11 +18,10 @@ namespace Dream {
         [[nodiscard]] virtual bool isPlaying() const = 0;
         virtual void stop() = 0;
 
-        [[nodiscard]] virtual uint32_t getWidth() = 0;
-        [[nodiscard]] virtual uint32_t getHeight() = 0;
+        [[nodiscard]] virtual VideoSize getVideoSize() = 0;
 
         virtual void seek(double targetPos) = 0;
-        [[nodiscard]] virtual int64_t getDuration() const = 0;
+        [[nodiscard]] virtual double getDuration() const = 0;
         [[nodiscard]] virtual double getCurrentTime() = 0;
 
         // 速度0.5-2.0

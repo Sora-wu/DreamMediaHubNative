@@ -42,6 +42,7 @@ public:
     [[nodiscard]] double getAudioClock() const;
     [[nodiscard]] uint32_t getVideoSerial() const;
     [[nodiscard]] uint32_t getAudioSerial() const;
+    [[nodiscard]] double getMasterPTS() const;
     [[nodiscard]] double getVideoPTS() const;
     [[nodiscard]] double getAudioPTS() const;
     void setVideoClock(double pts, uint32_t serial, double time);
@@ -54,6 +55,7 @@ public:
     void setAudioClock(double pts, double time);
 
     float getSpeed() const;
+    void setSpeed(double pts, double time, float speed);
     void setSpeed(float speed);
 
     void pauseMasterClock();

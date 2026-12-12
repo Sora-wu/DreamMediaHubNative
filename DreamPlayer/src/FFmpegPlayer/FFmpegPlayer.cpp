@@ -38,6 +38,7 @@ FFmpegPlayer::FFmpegPlayer() {
     });
     audioDecodec_ = std::make_unique<AudioDecodec>(flushPkt, serial_, clock_, FRAME_AUDIO_SIZE);
     audioDecodec_->setOnDecodecStatusChangedCallback([this](uint32_t serial) {
+        audioDecodec_->filterFlush();
         tryComplete(serial);
     });
 }
@@ -105,6 +106,10 @@ bool FFmpegPlayer::open(const char* url) {
 }
 
 void FFmpegPlayer::play() {
+    std::lock_guard lock(mtx_);
+    if (stopping_) {
+        return;
+    }
     clock_.resumeClock();
 
     if (videoDecodec_) {
@@ -138,43 +143,41 @@ bool FFmpegPlayer::isPlaying() const {
 
 void FFmpegPlayer::stop() {
     // open 可能持锁等待 FFmpeg，先中断 I/O 再等初始化退出。
-    demuxer_->cancelIO();
-    {
-        std::lock_guard lock(mtx_);
-        stopping_ = true;
-    }
+    stopping_ = true;
 
+    stopDecoders();
+
+    demuxer_->cancelIO();
     demuxer_->stop();
     demuxer_->setOnSeekCallback(nullptr);
+    setOnPlaybackCompletedCallback(nullptr);
+}
 
+void FFmpegPlayer::stopDecoders() const {
     if (audioDecodec_) {
-        audioDecodec_->shutdown();
         audioDecodec_->stop();
     }
 
     if (videoDecodec_) {
-        videoDecodec_->shutdown();
         videoDecodec_->stop();
     }
-
-    setOnPlaybackCompletedCallback(nullptr);
 }
 
-uint32_t FFmpegPlayer::getWidth() {
-    return videoDecodec_ ? videoDecodec_->getWidth() : 0;
-}
-
-uint32_t FFmpegPlayer::getHeight() {
-    return videoDecodec_ ? videoDecodec_->getHeight() : 0;
+VideoSize FFmpegPlayer::getVideoSize() {
+    return videoDecodec_ ? videoDecodec_->getVideoSize() : VideoSize{};
 }
 
 void FFmpegPlayer::seek(double targetPos) {
+    std::lock_guard lock(mtx_);
+    if (stopping_) {
+        return;
+    }
     cacheTime_ = targetPos;
     demuxer_->seek(targetPos);
 }
 
-int64_t FFmpegPlayer::getDuration() const {
-    return demuxer_->getDuration();
+double FFmpegPlayer::getDuration() const {
+    return static_cast<double>(demuxer_->getDuration() / AV_TIME_BASE);
 }
 
 double FFmpegPlayer::getCurrentTime() {
@@ -193,14 +196,13 @@ float FFmpegPlayer::getSpeed() {
 }
 
 void FFmpegPlayer::setSpeed(double speed) {
-    double pts = clock_.getAudioPTS();
-    clock_.setMasterClock(pts, CURRENT_TIME);
-
-    clock_.setSpeed(speed);
-
     if (audioDecodec_) {
         audioDecodec_->setSpeed(static_cast<float>(speed));
+        return;
     }
+
+    const double pts = clock_.getMasterPTS();
+    clock_.setSpeed(pts, CURRENT_TIME, speed);
 }
 
 const VideoFrame* FFmpegPlayer::getVideoFrame() {
@@ -294,8 +296,9 @@ void FFmpegPlayer::onDemuxStatus(uint32_t serial, int errorCode) {
         if (errorCode == 0) {
             demuxEof_ = true;
         } else {
+            stopping_ = true;
             playbackCompleted_ = true;
-            clock_.pauseMasterClock();
+            pause();
             cb = onPlaybackCompletedCallback_;
         }
     }
@@ -306,12 +309,8 @@ void FFmpegPlayer::onDemuxStatus(uint32_t serial, int errorCode) {
         return;
     }
 
-    if (videoDecodec_) {
-        videoDecodec_->shutdown();
-    }
-    if (audioDecodec_) {
-        audioDecodec_->shutdown();
-    }
+    // 当前在解封装线程上。释放播放器锁后只等待解码线程，避免等待自身。
+    stopDecoders();
     if (cb) {
         cb(errorCode);
     }

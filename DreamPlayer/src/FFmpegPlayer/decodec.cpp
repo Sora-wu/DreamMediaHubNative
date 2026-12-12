@@ -12,6 +12,8 @@ extern "C" {
 }
 
 namespace {
+    const uint32_t PACKET_QUEUE_SIZE = 64;
+
     // 音频 PTS 已换算为采样点；跨过目标的那一帧只保留目标之后的样本。
     bool trimAudioBefore(AVFrame* frame, int64_t targetUs) {
         const int64_t target = av_rescale_q_rnd(targetUs, AV_TIME_BASE_Q, {1, frame->sample_rate}, AV_ROUND_UP);
@@ -29,6 +31,13 @@ namespace {
         frame->pts = target;
         return true;
     }
+}
+
+Decodec::Decodec(const AVPacket& flushPkt, const std::atomic<uint32_t>& serial, std::size_t frameQueueSize)
+    : flushPkt_(flushPkt), pktQue_(PACKET_QUEUE_SIZE), frameQue_(frameQueueSize), serial_(serial) {}
+
+Decodec::~Decodec() {
+    Decodec::cleanup();
 }
 
 bool Decodec::openCodec(int streamIndex, AVStream* stream) {
@@ -99,7 +108,9 @@ void Decodec::handle(void* data) {
         av_packet_ref(&packet.pkt, pkt);
     }
 
-    pktQue_.push(packet);
+    if (!pktQue_.push(packet)) {
+        av_packet_unref(&packet.pkt);
+    }
 }
 
 void Decodec::flush() {
@@ -111,16 +122,14 @@ void Decodec::flush() {
     }
 }
 
-void Decodec::shutdown() {
-    pktQue_.close();
-    frameQue_.close();
-}
-
 void Decodec::stop() {
     thread_.request_stop();
+    pktQue_.close();
+    frameQue_.close();
     if (thread_.joinable()) {
         thread_.join();
     }
+    flush();
 }
 
 void Decodec::cleanup() {
@@ -135,12 +144,13 @@ void Decodec::cleanup() {
     isPause_ = true;
 }
 
-bool Decodec::decode(AVFrame* frame) {
+bool Decodec::decode(AVFrame* frame, const std::stop_token& st) {
     // 先Frame后Packet，两个操作错开，避免更多的AVERROR(EAGAIN)
     int res = AVERROR(EAGAIN);
     int64_t seekTarget = AV_NOPTS_VALUE;
 
-    while (true) {
+    // 队列关闭后仍可取出积压的包，停止时无需继续解码。
+    while (!st.stop_requested()) {
         while (auto task = taskQueue_.try_pop()) {
             (*task)(*this);
         }
@@ -180,6 +190,10 @@ bool Decodec::decode(AVFrame* frame) {
 
                 return false;
             }
+
+            if (res != AVERROR(EAGAIN)) {
+                av_log(nullptr, AV_LOG_WARNING,"avcodec_receive_frame error: %s\n", FFUtils::getError(res).c_str());
+            }
         }
 
         std::optional<Packet> packetOpt = pktQue_.pop();
@@ -202,12 +216,14 @@ bool Decodec::decode(AVFrame* frame) {
         }
 
         const AVPacket* pkt = packet.type == PacketType::PACKET_EOF ? nullptr : &packet.pkt;
-        if (avcodec_send_packet(codecCtx_, pkt) < 0) {
-            av_log(nullptr, AV_LOG_WARNING, "avcodec_send_packet returns error\n");
+        if (const int res = avcodec_send_packet(codecCtx_, pkt) < 0) {
+            av_log(nullptr, AV_LOG_WARNING,"avcodec_send_packet error: %s\n", FFUtils::getError(res).c_str());
         }
 
         av_packet_unref(&packet.pkt);
     }
+
+    return false;
 }
 
 void Decodec::pushFrame(AVFrame* frame, double pts, double duration) {

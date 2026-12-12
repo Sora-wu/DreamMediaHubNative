@@ -19,6 +19,11 @@ namespace Dream {
         VideoMaster,
     };
 
+    struct DREAM_PLAYER_API VideoSize {
+        uint32_t width{};
+        uint32_t height{};
+    };
+
     struct DREAM_PLAYER_API VideoFrame {
         uint32_t frameWidth{};
         uint32_t frameHeight{};

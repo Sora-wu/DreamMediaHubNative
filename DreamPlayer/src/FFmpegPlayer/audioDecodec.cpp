@@ -84,7 +84,7 @@ void AudioDecodec::threadFunc(std::stop_token st) {
             (*task)(*this);
         }
 
-        const bool gotFrame = decode(frame);
+        const bool gotFrame = decode(frame, st);
         if (st.stop_requested()) {
             break;
         }
@@ -146,39 +146,47 @@ void AudioDecodec::setSpeed(float speed) {
             AudioSpeedFilter* filter = new AudioSpeedFilter;
             if (filter->initFilter(speed, SAMPLE_RATE, SAMPLE_FORMAT, CHANNEL_LAYOUT) < 0) {
                 av_log(nullptr, AV_LOG_ERROR, "set speed fail\n");
+                delete filter;
+                filter = nullptr;
                 return;
             }
 
-            // flush
-            std::vector<AVFrame*> paddingFrames;
-            if (audioSpeedFilter_ && audioSpeedFilter_->addFrame(nullptr) >= 0) {
-                while (AVFrame* out = framePool_.get()) {
-                    int res = audioSpeedFilter_->getFrame(out);
-                    if (res < 0) {
-                        framePool_.put(out);
-                        if (res != AVERROR(EAGAIN) && res != AVERROR_EOF) {
-                            av_log(nullptr, AV_LOG_ERROR, "Error occurred during filtering\n");
-                        }
-                        break;
-                    }
-                    paddingFrames.push_back(out);
-                }
-            }
+            const double pts = mediaClock_.getMasterPTS();
+            mediaClock_.setSpeed(pts, CURRENT_TIME, speed);
 
-            if (decodecSerial_ == serial_) {
-                pushFrames(paddingFrames, decodecTimer_, speed_);
-            }
-            else {
-                // seek 已经换了序号，旧滤镜排出的尾帧只能回收。
-                for (AVFrame* padding : paddingFrames) {
-                    framePool_.put(padding, false);
-                }
-            }
+            filterFlush();
 
             speed_ = speed;
             audioSpeedFilter_.reset(filter);
         }
     });
+}
+
+void AudioDecodec::filterFlush() {
+    std::vector<AVFrame*> paddingFrames;
+    if (audioSpeedFilter_ && audioSpeedFilter_->addFrame(nullptr) >= 0) {
+        while (AVFrame* out = framePool_.get()) {
+            int res = audioSpeedFilter_->getFrame(out);
+            if (res < 0) {
+                framePool_.put(out);
+                if (res != AVERROR(EAGAIN) && res != AVERROR_EOF) {
+                    av_log(nullptr, AV_LOG_ERROR, "Error occurred during filtering\n");
+                }
+                break;
+            }
+            paddingFrames.push_back(out);
+        }
+    }
+
+    if (decodecSerial_ == serial_) {
+        pushFrames(paddingFrames, decodecTimer_, speed_);
+    }
+    else {
+        // seek 已经换了序号，旧滤镜排出的尾帧只能回收。
+        for (AVFrame* padding : paddingFrames) {
+            framePool_.put(padding, false);
+        }
+    }
 }
 
 void AudioDecodec::resetSpeedFilter() {

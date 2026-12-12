@@ -64,6 +64,7 @@ public:
     }
 
 private:
+    [[nodiscard]] bool handleReadError(int error, const std::stop_token& st);
     void pushNullPacket();
 
 private:

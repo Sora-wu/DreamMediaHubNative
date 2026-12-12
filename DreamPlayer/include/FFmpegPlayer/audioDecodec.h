@@ -32,6 +32,7 @@ public:
     Dream::AudioFrame* getAudioFrame();
 
     void setSpeed(float speed);
+    void filterFlush();
 
 protected:
     void threadFunc(std::stop_token st) override;

@@ -115,6 +115,14 @@ uint32_t MediaClock::getAudioSerial() const {
     return audioClock_.serial;
 }
 
+double MediaClock::getMasterPTS() const {
+    if (syncType_ == SyncType::VideoMaster) {
+        return getVideoPTS();
+    }
+
+    return getAudioPTS();
+}
+
 double MediaClock::getVideoPTS() const {
     std::lock_guard lock(mutex_);
     if (videoClockAvailable_) {
@@ -203,6 +211,11 @@ float MediaClock::getSpeed() const {
         speed = videoClockAvailable_ ? static_cast<float>(videoClock_.speed) : 1.0;
     }
     return speed;
+}
+
+void MediaClock::setSpeed(double pts, double time, float speed) {
+    setMasterClock(pts, time);
+    setSpeed(speed);
 }
 
 void MediaClock::setSpeed(float speed) {

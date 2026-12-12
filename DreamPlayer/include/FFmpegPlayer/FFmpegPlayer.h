@@ -29,11 +29,10 @@ public:
     bool isPlaying() const override;
     void stop() override;
 
-    [[nodiscard]] uint32_t getWidth() override;
-    [[nodiscard]] uint32_t getHeight() override;
+    [[nodiscard]] Dream::VideoSize getVideoSize() override;
 
     void seek(double targetPos) override;
-    [[nodiscard]] int64_t getDuration() const override;
+    [[nodiscard]] double getDuration() const override;
     [[nodiscard]] double getCurrentTime() override;
 
     float getSpeed() override;
@@ -57,6 +56,7 @@ private:
     std::optional<uint32_t> commitSeek(double targetPos);
     void onDemuxStatus(uint32_t serial, int errorCode);
     void tryComplete(uint32_t serial);
+    void stopDecoders() const;
 
 private:
     std::mutex mtx_;
@@ -68,7 +68,7 @@ private:
     // 只在mtx_下访问
     bool demuxEof_ = false;
     bool playbackCompleted_ = false;
-    bool stopping_ = false;
+    std::atomic<bool> stopping_ = false;
 
     Dream::OnPlaybackCompletedCallback onPlaybackCompletedCallback_ = nullptr;
 

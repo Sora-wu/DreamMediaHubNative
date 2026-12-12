@@ -23,9 +23,7 @@ public:
     void reopen() override;
     void start() override;
 
-    uint32_t getWidth() const;
-    uint32_t getHeight() const;
-
+    Dream::VideoSize getVideoSize() const;
     Dream::VideoFrame* getVideoFrame();
 
 protected:

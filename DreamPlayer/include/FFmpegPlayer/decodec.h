@@ -38,11 +38,8 @@ using OnDecodecFinishedCallback = std::function<void(uint32_t)>;
 
 class Decodec : public DataHandler {
 public:
-    explicit Decodec(const AVPacket& flushPkt, const std::atomic<uint32_t>& serial, std::size_t frameQueueSize)
-        : flushPkt_(flushPkt), serial_(serial), frameQue_(frameQueueSize) {}
-    ~Decodec() override {
-        Decodec::cleanup();
-    }
+    explicit Decodec(const AVPacket& flushPkt, const std::atomic<uint32_t>& serial, std::size_t frameQueueSize);
+    ~Decodec() override;
 
     virtual bool openCodec(int streamIndex, AVStream* stream);
     virtual void reopen();
@@ -64,7 +61,6 @@ public:
     void handle(void* data) override;
 
     void flush();
-    void shutdown();
 
     [[nodiscard]] bool isDecodeFinished(uint32_t serial) const;
     [[nodiscard]] bool hasBufferedFrames() const;
@@ -80,7 +76,7 @@ protected:
     virtual void threadFunc(std::stop_token st) = 0;
 
     virtual void cleanup();
-    [[nodiscard]] virtual bool decode(AVFrame* frame);
+    [[nodiscard]] virtual bool decode(AVFrame* frame, const std::stop_token& st);
     void pushFrame(AVFrame* frame, double pts, double duration);
     bool acquireFrame(Frame& out);
     void releaseFrame(Frame& frame);

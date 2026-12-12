@@ -57,12 +57,8 @@ void VideoDecodec::start() {
     FFUtils::setThreadName(thread_, "video thread");
 }
 
-uint32_t VideoDecodec::getWidth() const {
-    return width_;
-}
-
-uint32_t VideoDecodec::getHeight() const {
-    return height_;
+VideoSize VideoDecodec::getVideoSize() const {
+    return { width_, height_ };
 }
 
 void VideoDecodec::resetSyncState() {
@@ -168,7 +164,7 @@ void VideoDecodec::threadFunc(std::stop_token st) {
     double pts{};
 
     while (!st.stop_requested()) {
-        if (!decode(frame)) {
+        if (!decode(frame, st)) {
             if (st.stop_requested()) {
                 break;
             }

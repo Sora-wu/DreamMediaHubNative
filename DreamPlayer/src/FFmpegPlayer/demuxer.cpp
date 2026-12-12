@@ -7,11 +7,27 @@
 #include <common/ffcore.hpp>
 
 #include <chrono>
+#include <string_view>
 
 using namespace::std::literals;
 
 namespace {
     constexpr auto SEEK_PREVIEW_TIMEOUT = 250ms;
+
+    // FFmpeg n4.3.9 在 HTTP 对端提前关闭时可能只返回 EOF，pb->error 仍为 0。
+    // 普通 HTTP 文件用含预读数据的 pos 对比已知长度，未知长度不推断断流。
+    bool isTruncatedHttpFile(const AVFormatContext* ctx) {
+        AVIOContext* pb = ctx->pb;
+        if (!pb || !pb->eof_reached || pb->pos < 0 || !ctx->url) {
+            return false;
+        }
+        const std::string_view url(ctx->url);
+        if (!url.starts_with("http://") && !url.starts_with("https://")) {
+            return false;
+        }
+        const int64_t size = avio_size(pb);
+        return size >= 0 && pb->pos < size;
+    }
 }
 
 Demuxer::Demuxer(MediaClock& mediaClock, CommitSeek commitSeek)
@@ -63,7 +79,7 @@ bool Demuxer::open(const char* url) {
 
     // 如果是RTSP流，duration可能为AV_NOPTS_VALUE
     if (fmtCtx_->duration != AV_NOPTS_VALUE) {
-        duration_ = fmtCtx_->duration / AV_TIME_BASE;
+        duration_ = fmtCtx_->duration;
     }
 
     eofSent_ = false;
@@ -82,7 +98,6 @@ void Demuxer::start() {
 
 void Demuxer::threadFunc(std::stop_token st) {
     AVPacket pkt{};
-    int res = 0;
     const bool seekable = !fmtCtx_->pb || (fmtCtx_->pb->seekable & AVIO_SEEKABLE_NORMAL);
     int64_t seekInterval = 0;
 
@@ -106,35 +121,16 @@ void Demuxer::threadFunc(std::stop_token st) {
             }
         }
 
-        res = av_read_frame(fmtCtx_, &pkt);
-        if (res < 0) {
-            if (st.stop_requested() || taskQueue_.isClosed()) {
+        // 正常 EOF 后仍处理上面的 seek 任务，成功换代才恢复读包。
+        if (eofSent_) {
+            std::this_thread::sleep_for(10ms);
+            continue;
+        }
+
+        if (const int res = av_read_frame(fmtCtx_, &pkt); res < 0) {
+            if (!handleReadError(res, st)) {
                 break;
             }
-
-            const int ioError = fmtCtx_->pb ? fmtCtx_->pb->error : 0;
-            const bool interrupted = res == AVERROR_EXIT || ioError == AVERROR_EXIT;
-            if (interrupted && hasPendingSeek() && av_gettime_relative() >= interruptTime_) {
-                continue;
-            }
-
-            if (res == AVERROR(EAGAIN)) {
-                std::this_thread::sleep_for(10ms);
-                continue;
-            }
-            if (res == AVERROR_EOF) {
-                if (!eofSent_) {
-                    eofSent_ = true;
-                    pushNullPacket();
-                    if (onDemuxFinishedCallback_) {
-                        onDemuxFinishedCallback_(inputSerial_, 0);
-                    }
-                }
-                std::this_thread::sleep_for(10ms);
-                continue;
-            }
-
-            onDemuxFinishedCallback_(inputSerial_, res);
             continue;
         }
 
@@ -148,11 +144,56 @@ void Demuxer::threadFunc(std::stop_token st) {
                 pkt.dts -= start;
             }
         }
+
         handle(&pkt);
         av_packet_unref(&pkt);
     }
 
     av_log(nullptr, AV_LOG_INFO, "Demuxer exit\n");
+}
+
+// 返回 true 继续处理任务，false 结束解封装线程。
+bool Demuxer::handleReadError(int error, const std::stop_token& st) {
+    if (st.stop_requested() || taskQueue_.isClosed()) {
+        return false;
+    }
+
+    AVIOContext* pb = fmtCtx_->pb;
+    const int ioError = pb ? pb->error : 0;
+    if ((error == AVERROR_EXIT || ioError == AVERROR_EXIT) &&
+        hasPendingSeek() && av_gettime_relative() >= interruptTime_) {
+        return true;
+    }
+
+    if (error == AVERROR_EOF && ioError < 0) {
+        error = ioError;
+    }
+    if (error == AVERROR(EAGAIN)) {
+        if (ioError == AVERROR(EAGAIN)) {
+            pb->error = 0;
+            pb->eof_reached = 0;
+        }
+        std::this_thread::sleep_for(10ms);
+        return true;
+    }
+
+    if (error == AVERROR_EOF && isTruncatedHttpFile(fmtCtx_)) {
+        error = AVERROR(EIO);
+    }
+    if (error != AVERROR_EOF) {
+        taskQueue_.close();
+        if (onDemuxFinishedCallback_) {
+            onDemuxFinishedCallback_(inputSerial_, error);
+        }
+        return false;
+    }
+
+    eofSent_ = true;
+    pushNullPacket();
+    if (onDemuxFinishedCallback_) {
+        onDemuxFinishedCallback_(inputSerial_, 0);
+    }
+    return true;
 }
 
 void Demuxer::stop() {
