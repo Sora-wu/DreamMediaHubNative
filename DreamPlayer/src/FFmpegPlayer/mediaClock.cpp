@@ -9,7 +9,7 @@
 using namespace Dream;
 
 ///////////////////////////Clock///////////////////////////////////////////
-void MediaClock::Clock::initClock(const uint32_t& ser) {
+void MediaClock::Clock::initClock(const std::atomic<uint32_t>& ser) {
     pts = NAN;
     lastUpdatedTime = CURRENT_TIME;
     speed = 1.0;
@@ -58,7 +58,7 @@ void MediaClock::setMasterMode(SyncType mode) {
     syncType_ = mode;
 }
 
-void MediaClock::initClock(const uint32_t& serial, bool videoClockAvailable, bool audioClockAvailable) {
+void MediaClock::initClock(const std::atomic<uint32_t>& serial, bool videoClockAvailable, bool audioClockAvailable) {
     std::lock_guard lock(mutex_);
     videoClockAvailable_ = videoClockAvailable;
     audioClockAvailable_ = audioClockAvailable;
@@ -83,7 +83,21 @@ double MediaClock::getVideoClock() const {
 
 bool MediaClock::awaitingVideoFrame() const {
     std::lock_guard lock(mutex_);
-    return videoClock_.pSerial && videoClock_.serial != *videoClock_.pSerial;
+    return awaitingVideoFrame_;
+}
+
+void MediaClock::resetForSeek(double targetPos, uint32_t serial) {
+    std::lock_guard lock(mutex_);
+    const double now = CURRENT_TIME;
+    awaitingVideoFrame_ = videoClockAvailable_;
+    if (videoClockAvailable_) {
+        videoClock_.setTime(targetPos, serial, now);
+        videoClock_.paused = false;
+    }
+    if (audioClockAvailable_) {
+        audioClock_.setTime(targetPos, serial, now);
+        audioClock_.paused = false;
+    }
 }
 
 double MediaClock::getAudioClock() const {
@@ -121,7 +135,8 @@ double MediaClock::getAudioPTS() const {
 
 void MediaClock::setVideoClock(double pts, uint32_t serial, double time) {
     std::lock_guard lock(mutex_);
-    if (videoClockAvailable_) {
+    if (videoClockAvailable_ && serial == videoClock_.pSerial->load()) {
+        awaitingVideoFrame_ = false;
         videoClock_.setTime(pts, serial, time);
     }
 }
@@ -152,7 +167,7 @@ void MediaClock::setVideoClock(double pts, uint32_t serial) {
 
 void MediaClock::setAudioClock(double pts, uint32_t serial) {
     std::lock_guard lock(mutex_);
-    if (audioClockAvailable_) {
+    if (audioClockAvailable_ && serial == audioClock_.pSerial->load()) {
         audioClock_.setTime(pts, serial);
     }
 }

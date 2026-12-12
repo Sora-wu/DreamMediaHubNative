@@ -23,47 +23,22 @@ FFmpegPlayer::FFmpegPlayer() {
     avdevice_register_all();
     avformat_network_init();
 
-    demuxer_ = std::make_unique<Demuxer>(clock_);
+    demuxer_ = std::make_unique<Demuxer>(clock_, [this](double targetPos) {
+        return commitSeek(targetPos);
+    });
     demuxer_->setNextHandler(this);
-    demuxer_->setOnDemuxStatusChangedCallback([this](int errorCode) {
-        if (errorCode == 0) {
-            tryComplete();
-            return;
-        }
-
-        OnPlaybackCompletedCallback cb;
-        {
-            std::lock_guard lock(mtx_);
-            if (stopping_) {
-                return;
-            }
-
-            cb = onPlaybackCompletedCallback_;
-        }
-
-        clock_.pauseMasterClock();
-
-        if (videoDecodec_) {
-            videoDecodec_->shutdown();
-        }
-        if (audioDecodec_) {
-            audioDecodec_->shutdown();
-        }
-
-        if (cb) {
-            cb(errorCode);
-        }
+    demuxer_->setOnDemuxStatusChangedCallback([this](uint32_t serial, int errorCode) {
+        onDemuxStatus(serial, errorCode);
     });
 
     const AVPacket& flushPkt = demuxer_->getFlushPkt();
-    const uint32_t& serial = demuxer_->getSerial();
-    videoDecodec_ = std::make_unique<VideoDecodec>(flushPkt, serial, clock_, FRAME_VIDEO_SIZE);
-    videoDecodec_->setOnDecodecStatusChangedCallback([this] {
-        tryComplete();
+    videoDecodec_ = std::make_unique<VideoDecodec>(flushPkt, serial_, clock_, FRAME_VIDEO_SIZE);
+    videoDecodec_->setOnDecodecStatusChangedCallback([this](uint32_t serial) {
+        tryComplete(serial);
     });
-    audioDecodec_ = std::make_unique<AudioDecodec>(flushPkt, serial, clock_, FRAME_AUDIO_SIZE);
-    audioDecodec_->setOnDecodecStatusChangedCallback([this] {
-        tryComplete();
+    audioDecodec_ = std::make_unique<AudioDecodec>(flushPkt, serial_, clock_, FRAME_AUDIO_SIZE);
+    audioDecodec_->setOnDecodecStatusChangedCallback([this](uint32_t serial) {
+        tryComplete(serial);
     });
 }
 
@@ -115,8 +90,7 @@ bool FFmpegPlayer::open(const char* url) {
         return false;
     }
 
-    const uint32_t& serial = demuxer_->getSerial();
-    clock_.initClock(serial, videoDecodec_->isOpen(), audioDecodec_->isOpen());
+    clock_.initClock(serial_, videoDecodec_ != nullptr, audioDecodec_ != nullptr);
 
     if (audioDecodec_) {
         audioDecodec_->start();
@@ -235,8 +209,8 @@ const VideoFrame* FFmpegPlayer::getVideoFrame() {
     }
 
     VideoFrame* frame = videoDecodec_->getVideoFrame();
-    if (demuxer_->isEof() && !playbackCompleted_) {
-        tryComplete();
+    if (frame) {
+        tryComplete(frame->serial);
     }
     return frame;
 }
@@ -247,8 +221,8 @@ const AudioFrame* FFmpegPlayer::getAudioFrame() {
     }
 
     AudioFrame* frame = audioDecodec_->getAudioFrame();
-    if (demuxer_->isEof() && !playbackCompleted_) {
-        tryComplete();
+    if (frame) {
+        tryComplete(frame->serial);
     }
     return frame;
 }
@@ -282,10 +256,6 @@ SyncType FFmpegPlayer::getMasterMode() const {
 void FFmpegPlayer::handle(void* data) {
     AVPacket* pkt = static_cast<AVPacket*>(data);
 
-    if (&demuxer_->getFlushPkt() == pkt) {
-        playbackCompleted_ = false;
-    }
-
     if (videoDecodec_ && pkt->stream_index == videoDecodec_->getStreamIndex()) {
         videoDecodec_->handle(pkt);
         return;
@@ -300,41 +270,79 @@ void FFmpegPlayer::handle(void* data) {
     }
 }
 
-void FFmpegPlayer::tryComplete() {
-    auto isStreamDrained = [](Decodec* decodec) {
-        if (!decodec) {
-            return true;
-        }
+std::optional<uint32_t> FFmpegPlayer::commitSeek(double targetPos) {
+    std::lock_guard lock(mtx_);
+    if (stopping_) {
+        return std::nullopt;
+    }
 
-        return decodec->isDecodeFinished() && !decodec->hasBufferedFrames();
-    };
+    const uint32_t next = ++serial_;
+    demuxEof_ = false;
+    playbackCompleted_ = false;
+    cacheTime_ = targetPos;
+    clock_.resetForSeek(targetPos, next);
+    return next;
+}
 
-    OnPlaybackCompletedCallback cb = nullptr;
+void FFmpegPlayer::onDemuxStatus(uint32_t serial, int errorCode) {
+    OnPlaybackCompletedCallback cb;
     {
         std::lock_guard lock(mtx_);
-        if (stopping_ || !demuxer_->isEof() || playbackCompleted_) {
+        if (stopping_ || serial != serial_.load() || playbackCompleted_) {
             return;
         }
+        if (errorCode == 0) {
+            demuxEof_ = true;
+        } else {
+            playbackCompleted_ = true;
+            clock_.pauseMasterClock();
+            cb = onPlaybackCompletedCallback_;
+        }
+    }
 
-        bool isVideoStreamDrained = isStreamDrained(videoDecodec_.get());
-        bool isAudioStreamDrained = isStreamDrained(audioDecodec_.get());
-        if (!isVideoStreamDrained || !isAudioStreamDrained) {
+    if (errorCode == 0) {
+        // 两个解码器可能在 pushNullPacket 返回前已经报告 EOF。
+        tryComplete(serial);
+        return;
+    }
+
+    if (videoDecodec_) {
+        videoDecodec_->shutdown();
+    }
+    if (audioDecodec_) {
+        audioDecodec_->shutdown();
+    }
+    if (cb) {
+        cb(errorCode);
+    }
+}
+
+void FFmpegPlayer::tryComplete(uint32_t serial) {
+    // 解码结束后，本代不再产生普通帧。先在播放器锁外查询帧队列。
+    const auto drained = [serial](const Decodec* decoder) {
+        return !decoder || (decoder->isDecodeFinished(serial) && !decoder->hasBufferedFrames());
+    };
+    if (!drained(videoDecodec_.get()) || !drained(audioDecodec_.get())) {
+        return;
+    }
+
+    OnPlaybackCompletedCallback cb;
+    {
+        std::lock_guard lock(mtx_);
+        // 取队列快照后可能发生seek，这里和commitSeek使用同一把锁。
+        if (stopping_ || serial != serial_.load() || !demuxEof_ || playbackCompleted_) {
             return;
         }
-
         playbackCompleted_ = true;
         clock_.pauseMasterClock();
 
-        const double duration = demuxer_->getDuration();
-
+        const int64_t duration = demuxer_->getDuration();
         if (duration != AV_NOPTS_VALUE) {
-            clock_.setMasterClock(duration, CURRENT_TIME);
+            clock_.setMasterClock(static_cast<double>(duration), CURRENT_TIME);
         }
-
         cb = onPlaybackCompletedCallback_;
     }
 
-    av_log(nullptr, AV_LOG_INFO, "current media player completed\n");
     if (cb) {
         cb(0);
     }

@@ -34,11 +34,11 @@ struct Packet {
     uint32_t serial = 0;
 };
 
-using OnDecodecFinishedCallback = std::function<void()>;
+using OnDecodecFinishedCallback = std::function<void(uint32_t)>;
 
 class Decodec : public DataHandler {
 public:
-    explicit Decodec(const AVPacket& flushPkt, const uint32_t& serial, std::size_t frameQueueSize)
+    explicit Decodec(const AVPacket& flushPkt, const std::atomic<uint32_t>& serial, std::size_t frameQueueSize)
         : flushPkt_(flushPkt), serial_(serial), frameQue_(frameQueueSize) {}
     ~Decodec() override {
         Decodec::cleanup();
@@ -66,7 +66,7 @@ public:
     void flush();
     void shutdown();
 
-    [[nodiscard]] bool isDecodeFinished() const;
+    [[nodiscard]] bool isDecodeFinished(uint32_t serial) const;
     [[nodiscard]] bool hasBufferedFrames() const;
     void setPause(bool isPause) {
         isPause_ = isPause;
@@ -93,14 +93,14 @@ protected:
     AVFramePool framePool_;
     ConcurrentQueue<Packet> pktQue_;
     ConcurrentQueue<Frame> frameQue_;
-    const uint32_t& serial_;
+    const std::atomic<uint32_t>& serial_;
     std::mutex mtx_{};
 
     AVCodecContext* codecCtx_ = nullptr;
     AVStream* stream_ = nullptr;
     int streamIndex_ = -1;
     std::atomic<uint32_t> decodecSerial_ = 0;
-    std::atomic<int> finishedSerial_ = -1;
+    std::atomic<int64_t> finishedSerial_ = -1;
     std::atomic<double> decodecTimer_ = 0;
     bool decodeTimerValid_ = false;
 

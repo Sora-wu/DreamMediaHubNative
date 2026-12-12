@@ -58,11 +58,11 @@ void VideoDecodec::start() {
 }
 
 uint32_t VideoDecodec::getWidth() const {
-    return videoFrame_.frameWidth;
+    return width_;
 }
 
 uint32_t VideoDecodec::getHeight() const {
-    return videoFrame_.frameHeight;
+    return height_;
 }
 
 void VideoDecodec::resetSyncState() {
@@ -308,6 +308,8 @@ void VideoDecodec::updateVideoFrameSize(const int width, const int height, const
     if (needsUpdate) {
         videoFrame_.frameWidth = width;
         videoFrame_.frameHeight = height;
+        width_ = width;
+        height_ = height;
 
         for (uint32_t i = 0; i < 3; ++i) {
             if (videoFrame_.data[i]) {

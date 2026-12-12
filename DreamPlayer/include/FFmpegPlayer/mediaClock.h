@@ -10,10 +10,11 @@
 #include <cstdint>
 #include <cmath>
 #include <mutex>
+#include <atomic>
 
 class MediaClock {
     struct Clock {
-        void initClock(const uint32_t& ser);
+        void initClock(const std::atomic<uint32_t>& ser);
         double getTime() const;
         void setTime(double pts, uint32_t serial);
         void setTime(double pts, uint32_t serial, double time);
@@ -27,14 +28,14 @@ class MediaClock {
         double speed = 1.0;
         bool paused = true;
         uint32_t serial = 0;
-        const uint32_t* pSerial;
+        const std::atomic<uint32_t>* pSerial;
     };
 
 public:
     Dream::SyncType getMasterMode() const;
     void setMasterMode(Dream::SyncType mode);
 
-    void initClock(const uint32_t& serial, bool videoClockAvailable, bool audioClockAvailable);
+    void initClock(const std::atomic<uint32_t>& serial, bool videoClockAvailable, bool audioClockAvailable);
     [[nodiscard]] double getMasterClock() const;
     [[nodiscard]] double getVideoClock() const;
     [[nodiscard]] bool awaitingVideoFrame() const;
@@ -62,10 +63,12 @@ public:
     bool getAudioClockPause() const;
 
     void resumeClock();
+    void resetForSeek(double targetPos, uint32_t serial);
 
 private:
     Clock videoClock_;
     bool videoClockAvailable_ = false;
+    bool awaitingVideoFrame_ = false;
 
     Clock audioClock_;
     bool audioClockAvailable_ = false;

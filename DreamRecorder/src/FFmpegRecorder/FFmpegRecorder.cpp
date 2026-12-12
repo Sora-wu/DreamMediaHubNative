@@ -13,9 +13,21 @@ namespace {
 
 using namespace Dream;
 
-void FFmpegRecorder::start(const char* path, const VideoParam& videoParam, const AudioParam& audioParam) {
+FFmpegRecorder::~FFmpegRecorder() {
+    FFmpegRecorder::stop();
+}
+
+int FFmpegRecorder::start(const char* path, const VideoParam& videoParam, const AudioParam& audioParam) {
+    if (mux_) {
+        av_log(nullptr, AV_LOG_ERROR, "mux already started!\n");
+        return 1;
+    }
+
     mux_ = std::make_unique<Muxer>();
-    AVFormatContext& output = mux_->init(path);
+    auto[output, res] = mux_->init(path);
+    if (res < 0) {
+        return res;
+    }
 
     do {
         if (!videoParam.enable) {
@@ -49,11 +61,14 @@ void FFmpegRecorder::start(const char* path, const VideoParam& videoParam, const
 
     if (!audioEncoder_ && !videoEncoder_) {
         av_log(nullptr, AV_LOG_ERROR, "invalid media format!\n");
-        return;
+        mux_ = nullptr;
+        return 2;
     }
 
     av_dump_format(&output, 0, nullptr, true);
     mux_->start();
+
+    return 0;
 }
 
 void FFmpegRecorder::stop() {
@@ -69,9 +84,11 @@ void FFmpegRecorder::stop() {
         audioEncoder_ = nullptr;
     }
 
-    mux_->close();
-    mux_->exit();
-    mux_ = nullptr;
+    if (mux_) {
+        mux_->close();
+        mux_->exit();
+        mux_ = nullptr;
+    }
 }
 
 VideoFrameBuffer FFmpegRecorder::getVideoBuffer() {

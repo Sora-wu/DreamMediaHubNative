@@ -15,7 +15,7 @@ class MediaClock;
 
 class VideoDecodec : public Decodec {
 public:
-    VideoDecodec(const AVPacket& flushPkt, const uint32_t& serial, MediaClock& clock, std::size_t frameQueueSize)
+    VideoDecodec(const AVPacket& flushPkt, const std::atomic<uint32_t>& serial, MediaClock& clock, std::size_t frameQueueSize)
         : Decodec(flushPkt, serial, frameQueueSize), mediaClock_(clock) {}
     ~VideoDecodec() override;
 
@@ -52,4 +52,6 @@ private:
     int cachedFormat_ = AV_PIX_FMT_NONE;
     int cachedWidth_ = 0;
     int cachedHeight_ = 0;
+    std::atomic<uint32_t> width_ = 0;
+    std::atomic<uint32_t> height_ = 0;
 };

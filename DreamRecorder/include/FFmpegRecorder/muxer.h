@@ -18,10 +18,10 @@ extern "C" {
 
 class Muxer : public DataHandler {
 public:
-    Muxer() {}
+    Muxer() = default;
     ~Muxer() override;
 
-    AVFormatContext& init(const char* path);
+    std::pair<AVFormatContext&, int> init(const char* path);
     void cleanup();
     void start();
     void threadFunc(std::stop_token st);

@@ -14,7 +14,8 @@ namespace {
     constexpr auto SEEK_PREVIEW_TIMEOUT = 250ms;
 }
 
-Demuxer::Demuxer(MediaClock& mediaClock) : mediaClock_(mediaClock) {
+Demuxer::Demuxer(MediaClock& mediaClock, CommitSeek commitSeek)
+    : commitSeek_(std::move(commitSeek)), mediaClock_(mediaClock) {
     av_init_packet(&flushPkt_);
     flushPkt_.data = reinterpret_cast<uint8_t*>(&flushPkt_);
 }
@@ -65,7 +66,7 @@ bool Demuxer::open(const char* url) {
         duration_ = fmtCtx_->duration / AV_TIME_BASE;
     }
 
-    isEof_ = false;
+    eofSent_ = false;
 
     av_dump_format(fmtCtx_, 0, url, 0);
 
@@ -122,18 +123,18 @@ void Demuxer::threadFunc(std::stop_token st) {
                 continue;
             }
             if (res == AVERROR_EOF) {
-                if (!isEof_) {
+                if (!eofSent_) {
+                    eofSent_ = true;
                     pushNullPacket();
-                    isEof_ = true;
                     if (onDemuxFinishedCallback_) {
-                        onDemuxFinishedCallback_(0);
+                        onDemuxFinishedCallback_(inputSerial_, 0);
                     }
                 }
                 std::this_thread::sleep_for(10ms);
                 continue;
             }
 
-            onDemuxFinishedCallback_(res);
+            onDemuxFinishedCallback_(inputSerial_, res);
             continue;
         }
 
@@ -180,8 +181,13 @@ void Demuxer::seek(double targetPos) {
             av_log(nullptr, AV_LOG_ERROR, "Seek failed\n");
         }
         else {
-            isEof_ = false;
-            ++serial_;
+            // avformat_seek_file 已成功。停止期间播放器可以拒绝提交。
+            const auto committed = commitSeek_(targetPos);
+            if (!committed) {
+                return;
+            }
+            inputSerial_ = *committed;
+            eofSent_ = false;
 
             flushPkt_.pts = targetUs;
             for (auto stream : streams_) {
@@ -190,14 +196,10 @@ void Demuxer::seek(double targetPos) {
             }
 
             av_log(nullptr, AV_LOG_INFO, "demuxer seek to %f\n", targetPos);
-            mediaClock_.resumeClock();
-            // seek成功更新时钟
-            mediaClock_.setAudioClock(targetPos, CURRENT_TIME);
-            mediaClock_.setVideoClock(targetPos, CURRENT_TIME);
 
             Dream::OnSeekCallback cb = getOnSeekCallback();
             if (cb) {
-                cb(serial_);
+                cb(inputSerial_);
             }
         }
     });

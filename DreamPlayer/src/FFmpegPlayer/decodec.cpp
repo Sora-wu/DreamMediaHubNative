@@ -172,10 +172,10 @@ bool Decodec::decode(AVFrame* frame) {
             }
 
             if (res == AVERROR_EOF) {
-                finishedSerial_ = decodecSerial_;
+                finishedSerial_ = decodecSerial_.load();
                 avcodec_flush_buffers(codecCtx_);
                 if (onDecodecFinishedCallback_) {
-                    onDecodecFinishedCallback_();
+                    onDecodecFinishedCallback_(decodecSerial_.load());
                 }
 
                 return false;
@@ -255,8 +255,8 @@ void Decodec::releaseFrame(Frame& frame) {
     frame = {};
 }
 
-bool Decodec::isDecodeFinished() const {
-    return finishedSerial_ == serial_;
+bool Decodec::isDecodeFinished(uint32_t serial) const {
+    return finishedSerial_ == serial;
 }
 
 bool Decodec::hasBufferedFrames() const {

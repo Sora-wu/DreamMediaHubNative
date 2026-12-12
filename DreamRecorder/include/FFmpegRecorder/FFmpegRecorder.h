@@ -14,9 +14,9 @@
 
 class FFmpegRecorder : public Dream::DreamRecorder {
 public:
-    ~FFmpegRecorder() override = default;
+    ~FFmpegRecorder() override;
 
-    void start(const char* path, const Dream::VideoParam& videoParam, const Dream::AudioParam& audioParam) override;
+    int start(const char* path, const Dream::VideoParam& videoParam, const Dream::AudioParam& audioParam) override;
     void stop() override;
 
     Dream::VideoFrameBuffer getVideoBuffer() override;

@@ -12,6 +12,7 @@
 #include <memory>
 #include <mutex>
 #include <atomic>
+#include <optional>
 
 class Demuxer;
 class VideoDecodec;
@@ -51,15 +52,22 @@ public:
 
     // 处理来自解封装器的数据
     void handle(void* data) override;
+
 private:
-    void tryComplete();
+    std::optional<uint32_t> commitSeek(double targetPos);
+    void onDemuxStatus(uint32_t serial, int errorCode);
+    void tryComplete(uint32_t serial);
 
 private:
     std::mutex mtx_;
 
+    std::atomic<uint32_t> serial_ = 0;
     MediaClock clock_;
     std::atomic<double> cacheTime_ = 0;
-    std::atomic<bool> playbackCompleted_ = false;
+
+    // 只在mtx_下访问
+    bool demuxEof_ = false;
+    bool playbackCompleted_ = false;
     bool stopping_ = false;
 
     Dream::OnPlaybackCompletedCallback onPlaybackCompletedCallback_ = nullptr;

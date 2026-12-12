@@ -143,10 +143,14 @@ AudioFrame* AudioDecodec::getAudioFrame() {
 void AudioDecodec::setSpeed(float speed) {
     taskQueue_.try_push([this, speed](Decodec&) {
         if (!FFUtils::isEqual(speed, speed_)) {
-            const float previousSpeed = speed_;
-            std::vector<AVFrame*> paddingFrames;
+            AudioSpeedFilter* filter = new AudioSpeedFilter;
+            if (filter->initFilter(speed, SAMPLE_RATE, SAMPLE_FORMAT, CHANNEL_LAYOUT) < 0) {
+                av_log(nullptr, AV_LOG_ERROR, "set speed fail\n");
+                return;
+            }
 
             // flush
+            std::vector<AVFrame*> paddingFrames;
             if (audioSpeedFilter_ && audioSpeedFilter_->addFrame(nullptr) >= 0) {
                 while (AVFrame* out = framePool_.get()) {
                     int res = audioSpeedFilter_->getFrame(out);
@@ -162,7 +166,7 @@ void AudioDecodec::setSpeed(float speed) {
             }
 
             if (decodecSerial_ == serial_) {
-                pushFrames(paddingFrames, decodecTimer_, previousSpeed);
+                pushFrames(paddingFrames, decodecTimer_, speed_);
             }
             else {
                 // seek 已经换了序号，旧滤镜排出的尾帧只能回收。
@@ -170,8 +174,9 @@ void AudioDecodec::setSpeed(float speed) {
                     framePool_.put(padding, false);
                 }
             }
+
             speed_ = speed;
-            resetSpeedFilter();
+            audioSpeedFilter_.reset(filter);
         }
     });
 }

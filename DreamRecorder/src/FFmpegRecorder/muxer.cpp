@@ -46,23 +46,21 @@ Muxer::~Muxer() {
     cleanup();
 }
 
-AVFormatContext& Muxer::init(const char* path) {
+std::pair<AVFormatContext&, int> Muxer::init(const char* path) {
     cleanup();
 
     const char* formatName = getFormatName(path);
     int res = avformat_alloc_output_context2(&fmtCtx_, nullptr, formatName, path);
     if (res < 0) {
         av_log(nullptr, AV_LOG_ERROR, "avformat_alloc_output_context2 failed\n");
-        ::exit(1);
     }
 
     res = avio_open(&fmtCtx_->pb, path, AVIO_FLAG_WRITE);
     if (res < 0) {
         av_log(nullptr, AV_LOG_ERROR, "avio_open failed\n");
-        ::exit(1);
     }
 
-    return *fmtCtx_;
+    return { *fmtCtx_, res };
 }
 
 void Muxer::cleanup() {
@@ -128,6 +126,10 @@ void Muxer::close() {
 }
 
 void Muxer::exit() {
+    while (!videoPktQue_.empty() || !audioPktQue_.empty()) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+
     thread_.request_stop();
     if (thread_.joinable()) {
         thread_.join();
@@ -135,7 +137,7 @@ void Muxer::exit() {
 }
 
 void Muxer::handle(void* data) {
-    AVPacket* pkt = (AVPacket*)(data);
+    AVPacket* pkt = static_cast<AVPacket*>(data);
     AVPacket* pushPkt =  packetPool_.get();
     av_packet_ref(pushPkt, pkt);
 
@@ -152,10 +154,10 @@ AVPacket* Muxer::getPacket() {
         return nullptr;
     }
     if (!videoPktQue_.empty() && audioPktQue_.empty()) {
-        return *videoPktQue_.pop();
+        return *videoPktQue_.try_pop();
     }
     if (videoPktQue_.empty() && !audioPktQue_.empty()) {
-        return *audioPktQue_.pop();
+        return *audioPktQue_.try_pop();
     }
 
     AVRational videoTB = fmtCtx_->streams[VIDEO_STREAM_INDEX]->time_base;
@@ -171,11 +173,11 @@ AVPacket* Muxer::getPacket() {
 
     // 谁少谁优先处理
     if (videoTime < audioTime) {
-        return *videoPktQue_.pop();
+        return *videoPktQue_.try_pop();
     }
     else {
-        return *audioPktQue_.pop();
+        return *audioPktQue_.try_pop();
     }
 
-    return *videoPktQue_.pop();
+    return *videoPktQue_.try_pop();
 }

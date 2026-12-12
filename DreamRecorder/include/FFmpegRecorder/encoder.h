@@ -27,7 +27,7 @@ extern "C" {
 class Encoder : public DataHandler {
 public:
     explicit Encoder(uint32_t queSize = 0) : frameQue_(queSize) {}
-    virtual ~Encoder() override;
+    ~Encoder() override;
 
     virtual bool addStream(AVFormatContext& output, AVCodecID codecID);
     virtual bool initCodecContext(AVCodecID codecID) = 0;

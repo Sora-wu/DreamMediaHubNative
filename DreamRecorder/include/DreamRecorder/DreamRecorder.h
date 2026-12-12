@@ -11,9 +11,9 @@
 namespace Dream {
     class DREAM_RECORDER_API DreamRecorder {
     public:
-        virtual ~DreamRecorder() {}
+        virtual ~DreamRecorder() = default;
 
-        virtual void start(const char* path, const VideoParam& videoParam = {}, const AudioParam& audioParam = {}) = 0;
+        virtual int start(const char* path, const VideoParam& videoParam, const AudioParam& audioParam) = 0;
         virtual void stop() = 0;
 
         // 零拷贝

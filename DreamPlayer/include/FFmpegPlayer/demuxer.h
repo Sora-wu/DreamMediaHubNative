@@ -10,6 +10,7 @@
 #include <common/ffcore.hpp>
 #include <FFmpegPlayer/taskQueue.h>
 
+#include <optional>
 #include <vector>
 
 extern "C" {
@@ -17,11 +18,12 @@ extern "C" {
     struct AVStream;
 }
 
-using OnDemuxFinishedCallback = std::function<void(int)>;
+using OnDemuxFinishedCallback = std::function<void(uint32_t, int)>;
+using CommitSeek = std::function<std::optional<uint32_t>(double)>;
 
 class Demuxer : public DataHandler {
 public:
-    explicit Demuxer(MediaClock& mediaClock);
+    Demuxer(MediaClock& mediaClock, CommitSeek commitSeek);
     ~Demuxer() override;
 
     [[nodiscard]] bool open(const char* url);
@@ -39,16 +41,11 @@ public:
 
     [[nodiscard]] const AVPacket& getFlushPkt() const { return flushPkt_; }
 
-    [[nodiscard]] bool isEof() const {
-        return isEof_;
-    }
-
     void start();
     void cancelIO() { taskQueue_.close(); }
     void threadFunc(std::stop_token st);
     void stop();
 
-    const uint32_t& getSerial() const { return serial_; }
     void seek(double targetPos);
     [[nodiscard]] bool hasPendingSeek() const { return !taskQueue_.empty(); }
 
@@ -80,10 +77,12 @@ private:
 
     AVFormatContext* fmtCtx_ = nullptr;
     int64_t duration_ = AV_NOPTS_VALUE;
-    uint32_t serial_ = 0;
+    // 读线程只保存播放器已提交的代次，唯一的递增点在 FFmpegPlayer。
+    CommitSeek commitSeek_;
+    uint32_t inputSerial_ = 0;
 
     std::vector<AVStream*> streams_;
-    std::atomic<bool> isEof_ = false;
+    bool eofSent_ = false;
 
     AVPacket flushPkt_{};
     MediaClock& mediaClock_;
