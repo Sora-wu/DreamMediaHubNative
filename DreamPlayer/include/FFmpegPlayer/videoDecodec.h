@@ -7,6 +7,8 @@
 
 #include <FFmpegPlayer/decodec.h>
 
+#include <optional>
+
 namespace Dream {
     struct VideoFrame;
 }
@@ -32,9 +34,8 @@ protected:
 
 private:
     void resetSyncState();
-    bool shouldDropLateFrame(double time) const;
-    double getFrameDuration(const Frame& frame, const Frame& nextFrame) const;
-    double calcDelay(double duration) const;
+    std::optional<double> getFrameDuration(const Frame& frame) const;           // 队列为空时返回nullopt
+    double calcDelay(double duration, double diff, double speed) const;
     bool fillData(AVFrame* frame);
     void updateVideoFrameSize(int width, int height, const int linesize[4]);
 
@@ -50,6 +51,5 @@ private:
     int cachedFormat_ = AV_PIX_FMT_NONE;
     int cachedWidth_ = 0;
     int cachedHeight_ = 0;
-    std::atomic<uint32_t> width_ = 0;
-    std::atomic<uint32_t> height_ = 0;
+    std::atomic<Dream::VideoSize> videoSize_;
 };

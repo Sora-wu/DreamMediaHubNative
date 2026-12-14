@@ -15,7 +15,7 @@
 class MediaClock {
     struct Clock {
         void initClock(const std::atomic<uint32_t>& ser);
-        double getTime() const;
+        double getTime(double now) const;
         void setTime(double pts, uint32_t serial);
         void setTime(double pts, uint32_t serial, double time);
         void setTime(double pts, double time);
@@ -32,6 +32,14 @@ class MediaClock {
     };
 
 public:
+    struct VideoTiming {
+        double wallTime;
+        double elapsed;  // 按各段实际倍率累计的媒体秒，不受逐帧 PTS 校时影响
+        double speed;
+        double diff;     // 视频领先音频的媒体秒数，视频主时钟时为 0
+    };
+
+    [[nodiscard]] VideoTiming getVideoTiming() const;
     Dream::SyncType getMasterMode() const;
     void setMasterMode(Dream::SyncType mode);
 
@@ -68,9 +76,13 @@ public:
     void resetForSeek(double targetPos, uint32_t serial);
 
 private:
+    double videoElapsedAt(double now) const;
+
     Clock videoClock_;
     bool videoClockAvailable_ = false;
     bool awaitingVideoFrame_ = false;
+    double videoElapsed_ = 0;
+    double videoAnchorTime_ = NAN;  // 暂停时不累加墙钟时间
 
     Clock audioClock_;
     bool audioClockAvailable_ = false;

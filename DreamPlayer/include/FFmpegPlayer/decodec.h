@@ -44,7 +44,8 @@ public:
     virtual bool openCodec(int streamIndex, AVStream* stream);
     virtual void reopen();
     virtual void start();
-    virtual void stop();
+    void requestStop();
+    void joinAndFlush();
 
     [[nodiscard]] bool isOpen() const {
         return streamIndex_ != -1;

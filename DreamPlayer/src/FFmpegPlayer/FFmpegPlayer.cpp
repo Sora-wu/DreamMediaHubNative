@@ -107,7 +107,7 @@ bool FFmpegPlayer::open(const char* url) {
 
 void FFmpegPlayer::play() {
     std::lock_guard lock(mtx_);
-    if (stopping_) {
+    if (stopping_ || playbackCompleted_) {
         return;
     }
     clock_.resumeClock();
@@ -142,24 +142,42 @@ bool FFmpegPlayer::isPlaying() const {
 }
 
 void FFmpegPlayer::stop() {
-    // open 可能持锁等待 FFmpeg，先中断 I/O 再等初始化退出。
-    stopping_ = true;
+    std::call_once(onceFlag_, [this] {
+        stopping_ = true;
+        clock_.pauseMasterClock();
 
-    stopDecoders();
+        demuxer_->cancelIO();
+        {
+            std::lock_guard lock(mtx_);
+            requestStopDecoders();
+        }
 
-    demuxer_->cancelIO();
-    demuxer_->stop();
-    demuxer_->setOnSeekCallback(nullptr);
-    setOnPlaybackCompletedCallback(nullptr);
+        // 一般情况下先停下游再停上游 先发停止令牌再join
+        demuxer_->stop();
+        joinDecoders();
+
+        demuxer_->setOnSeekCallback(nullptr);
+        setOnPlaybackCompletedCallback(nullptr);
+    });
 }
 
-void FFmpegPlayer::stopDecoders() const {
+void FFmpegPlayer::requestStopDecoders() const {
     if (audioDecodec_) {
-        audioDecodec_->stop();
+        audioDecodec_->requestStop();
     }
 
     if (videoDecodec_) {
-        videoDecodec_->stop();
+        videoDecodec_->requestStop();
+    }
+}
+
+void FFmpegPlayer::joinDecoders() const {
+    if (audioDecodec_) {
+        audioDecodec_->joinAndFlush();
+    }
+
+    if (videoDecodec_) {
+        videoDecodec_->joinAndFlush();
     }
 }
 
@@ -168,7 +186,6 @@ VideoSize FFmpegPlayer::getVideoSize() {
 }
 
 void FFmpegPlayer::seek(double targetPos) {
-    std::lock_guard lock(mtx_);
     if (stopping_) {
         return;
     }
@@ -309,8 +326,7 @@ void FFmpegPlayer::onDemuxStatus(uint32_t serial, int errorCode) {
         return;
     }
 
-    // 当前在解封装线程上。释放播放器锁后只等待解码线程，避免等待自身。
-    stopDecoders();
+    requestStopDecoders();
     if (cb) {
         cb(errorCode);
     }
@@ -337,7 +353,7 @@ void FFmpegPlayer::tryComplete(uint32_t serial) {
 
         const int64_t duration = demuxer_->getDuration();
         if (duration != AV_NOPTS_VALUE) {
-            clock_.setMasterClock(static_cast<double>(duration), CURRENT_TIME);
+            clock_.setMasterClock(getDuration(), CURRENT_TIME);
         }
         cb = onPlaybackCompletedCallback_;
     }

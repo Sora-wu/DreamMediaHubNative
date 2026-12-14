@@ -18,7 +18,7 @@ void MediaClock::Clock::initClock(const std::atomic<uint32_t>& ser) {
     pSerial = &ser;
 }
 
-double MediaClock::Clock::getTime() const {
+double MediaClock::Clock::getTime(double now) const {
     if (*pSerial != serial) {
         return NAN;
     }
@@ -27,7 +27,6 @@ double MediaClock::Clock::getTime() const {
         return pts;
     }
 
-    double now = CURRENT_TIME;
     return pts + (now - lastUpdatedTime) * speed;
 }
 
@@ -65,20 +64,35 @@ void MediaClock::initClock(const std::atomic<uint32_t>& serial, bool videoClockA
 
     videoClock_.initClock(serial);
     audioClock_.initClock(serial);
+    videoElapsed_ = 0;
+    videoAnchorTime_ = CURRENT_TIME;
+}
+
+// 调用方持有 mutex_。各段按实际生效的倍率累计，暂停期间保留已播放的部分。
+double MediaClock::videoElapsedAt(double now) const {
+    return std::isnan(videoAnchorTime_) ? videoElapsed_ : videoElapsed_ + (now - videoAnchorTime_) * videoClock_.speed;
+}
+
+MediaClock::VideoTiming MediaClock::getVideoTiming() const {
+    std::lock_guard lock(mutex_);
+    const double now = CURRENT_TIME;
+    const double diff = syncType_ == SyncType::AudioMaster && videoClockAvailable_ && audioClockAvailable_
+        ? videoClock_.getTime(now) - audioClock_.getTime(now) : 0.0;
+    return {now, videoElapsedAt(now), videoClock_.speed, diff};
 }
 
 double MediaClock::getMasterClock() const {
     std::lock_guard lock(mutex_);
     if (syncType_ == SyncType::VideoMaster) {
-        return videoClockAvailable_ ? videoClock_.getTime() : 0.0;
+        return videoClockAvailable_ ? videoClock_.getTime(CURRENT_TIME) : 0.0;
     }
 
-    return audioClockAvailable_ ? audioClock_.getTime() : 0.0;
+    return audioClockAvailable_ ? audioClock_.getTime(CURRENT_TIME) : 0.0;
 }
 
 double MediaClock::getVideoClock() const {
     std::lock_guard lock(mutex_);
-    return videoClockAvailable_ ? videoClock_.getTime() : 0.0;
+    return videoClockAvailable_ ? videoClock_.getTime(CURRENT_TIME) : 0.0;
 }
 
 bool MediaClock::awaitingVideoFrame() const {
@@ -91,6 +105,9 @@ void MediaClock::resetForSeek(double targetPos, uint32_t serial) {
     const double now = CURRENT_TIME;
     awaitingVideoFrame_ = videoClockAvailable_;
     if (videoClockAvailable_) {
+        if (std::isnan(videoAnchorTime_)) {
+            videoAnchorTime_ = now;
+        }
         videoClock_.setTime(targetPos, serial, now);
         videoClock_.paused = false;
     }
@@ -102,7 +119,7 @@ void MediaClock::resetForSeek(double targetPos, uint32_t serial) {
 
 double MediaClock::getAudioClock() const {
     std::lock_guard lock(mutex_);
-    return audioClockAvailable_ ? audioClock_.getTime() : 0.0;
+    return audioClockAvailable_ ? audioClock_.getTime(CURRENT_TIME) : 0.0;
 }
 
 uint32_t MediaClock::getVideoSerial() const {
@@ -219,8 +236,17 @@ void MediaClock::setSpeed(double pts, double time, float speed) {
 }
 
 void MediaClock::setSpeed(float speed) {
+    if (!std::isfinite(speed) || speed <= 0) {
+        return;
+    }
     std::lock_guard lock(mutex_);
     if (videoClockAvailable_) {
+        // 当前帧已经显示的部分按旧倍率结算，剩余部分才使用新倍率。
+        if (!std::isnan(videoAnchorTime_)) {
+            const double now = CURRENT_TIME;
+            videoElapsed_ = videoElapsedAt(now);
+            videoAnchorTime_ = now;
+        }
         videoClock_.speed = speed;
     }
 
@@ -231,6 +257,8 @@ void MediaClock::setSpeed(float speed) {
 
 void MediaClock::pauseMasterClock() {
     std::lock_guard lock(mutex_);
+    videoElapsed_ = videoElapsedAt(CURRENT_TIME);
+    videoAnchorTime_ = NAN;
     if (syncType_ == SyncType::VideoMaster && videoClockAvailable_) {
         videoClock_.paused = true;
     }
@@ -266,6 +294,9 @@ bool MediaClock::getAudioClockPause() const {
 void MediaClock::resumeClock() {
     std::lock_guard lock(mutex_);
     if (videoClockAvailable_) {
+        if (std::isnan(videoAnchorTime_)) {
+            videoAnchorTime_ = CURRENT_TIME;
+        }
         videoClock_.paused = false;
     }
 

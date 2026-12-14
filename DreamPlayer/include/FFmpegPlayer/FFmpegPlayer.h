@@ -56,7 +56,8 @@ private:
     std::optional<uint32_t> commitSeek(double targetPos);
     void onDemuxStatus(uint32_t serial, int errorCode);
     void tryComplete(uint32_t serial);
-    void stopDecoders() const;
+    void requestStopDecoders() const;
+    void joinDecoders() const;
 
 private:
     std::mutex mtx_;
@@ -69,6 +70,7 @@ private:
     bool demuxEof_ = false;
     bool playbackCompleted_ = false;
     std::atomic<bool> stopping_ = false;
+    std::once_flag onceFlag_;
 
     Dream::OnPlaybackCompletedCallback onPlaybackCompletedCallback_ = nullptr;
 

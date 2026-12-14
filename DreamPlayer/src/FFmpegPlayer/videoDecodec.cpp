@@ -58,7 +58,7 @@ void VideoDecodec::start() {
 }
 
 VideoSize VideoDecodec::getVideoSize() const {
-    return { width_, height_ };
+    return videoSize_;
 }
 
 void VideoDecodec::resetSyncState() {
@@ -70,6 +70,8 @@ VideoFrame* VideoDecodec::getVideoFrame() {
     if (heldFrame_.frame && heldFrame_.serial != serial_) {
         resetSyncState();
     }
+    // 调度统一使用媒体秒。墙钟经过 1 秒，2 倍速时 elapsed 前进 2 秒。
+    const auto timing = mediaClock_.getVideoTiming();
     for (;;) {
         if (!heldFrame_.frame) {
             if (av_gettime_relative() < nextPreviewUs_) {
@@ -86,16 +88,28 @@ VideoFrame* VideoDecodec::getVideoFrame() {
                 return &videoFrame_;
             }
 
+            if (!decodeTimerValid_ || frame.serial != videoFrame_.serial) {
+                decodecTimer_ = timing.elapsed;
+                decodeTimerValid_ = true;
+            }
+
+            // 只有候选帧的整个显示区间已过才跳过它，用它与下一帧的PTS差兼容变帧率。
+            const double duration = getFrameDuration(frame).value_or(0.0);
+            if (duration > 0 && timing.elapsed >= decodecTimer_ + duration && !isPause_) {
+                decodecTimer_ += duration;
+                releaseFrame(frame);
+                continue;
+            }
+
             heldFrame_ = frame;
-            decodecTimer_ = CURRENT_TIME;
-            decodeTimerValid_ = true;
             if (fillData(heldFrame_.frame)) {
                 if (heldFrame_.serial != videoFrame_.serial) {
                     nextPreviewUs_ = av_gettime_relative() + SEEK_PREVIEW_SPACING_US;
                 }
                 videoFrame_.serial = heldFrame_.serial;
                 if (!isnan(heldFrame_.pts)) {
-                    mediaClock_.setVideoClock(heldFrame_.pts, heldFrame_.serial, decodecTimer_);
+                    const double late = timing.elapsed - decodecTimer_;
+                    mediaClock_.setVideoClock(heldFrame_.pts, heldFrame_.serial, timing.wallTime - late / timing.speed);
                 }
                 return &videoFrame_;
             }
@@ -104,42 +118,26 @@ VideoFrame* VideoDecodec::getVideoFrame() {
             continue;
         }
 
-        double delay = 0;
-        frameQue_.visit_front([&](const Frame& next) {
-            delay = calcDelay(getFrameDuration(heldFrame_, next));
-        });
-
-        const double time = CURRENT_TIME;
-        if (!decodeTimerValid_) {
-            decodecTimer_ = time;
-            decodeTimerValid_ = true;
-        }
-
-        // 没有到达新帧的播放时间，使用老帧
-        if (time < decodecTimer_ + delay || isPause_) {
+        if (isPause_) {
             return &videoFrame_;
         }
 
-        decodecTimer_ += delay;
-        // 如果和系统时间差距太大，就纠正为系统时间
-        if (delay > 0 && time - decodecTimer_ > SYNC_THRESHOLD_MAX_DRIFT) {
-            decodecTimer_ = time;
+        const auto duration = getFrameDuration(heldFrame_);
+        if (!duration) {
+            if (isDecodeFinished(heldFrame_.serial)) {
+                resetSyncState();
+            }
+            return &videoFrame_;
         }
 
-        while (shouldDropLateFrame(time)) {
-            std::optional<Frame> dropOpt = frameQue_.try_pop();
-            if (!dropOpt) {
-                break;
-            }
-
-            if (dropOpt->serial != decodecSerial_) {
-                decodeTimerValid_ = false;
-            }
-
-            releaseFrame(*dropOpt);
+        const double delay = calcDelay(*duration, timing.diff, timing.speed);
+        const double deadline = decodecTimer_ + delay;
+        if (timing.elapsed < deadline) {
+            return &videoFrame_;
         }
 
-        // 当前帧已经播放完毕，释放
+        // 按计划时刻推进，避免每次渲染晚到的时间逐帧累积。长时间停顿后重新对齐。
+        decodecTimer_ = timing.elapsed - deadline > SYNC_THRESHOLD_MAX_DRIFT * timing.speed ? timing.elapsed : deadline;
         releaseFrame(heldFrame_);
     }
 }
@@ -181,54 +179,33 @@ void VideoDecodec::threadFunc(std::stop_token st) {
     av_log(nullptr, AV_LOG_INFO, "Finished decoding video stream\n");
 }
 
-double VideoDecodec::getFrameDuration(const Frame& frame, const Frame& nextFrame) const {
-    if (frame.serial != nextFrame.serial) {
-        return 0;
-    }
-
-    const double duration = nextFrame.pts - frame.pts;
-    if (isnan(duration) || duration <= 0 || duration > maxFrameDuration_) {
-        return frame.duration;
-    }
-
+std::optional<double> VideoDecodec::getFrameDuration(const Frame& frame) const {
+    std::optional<double> duration;
+    frameQue_.visit_front([&](const Frame& next) {
+        if (frame.serial != next.serial) {
+            duration = 0.0;  // 换代时直接切换到新帧
+            return;
+        }
+        const double delta = next.pts - frame.pts;
+        duration = delta > 0 && delta <= maxFrameDuration_ ? delta : frame.duration;
+    });
     return duration;
 }
 
-double VideoDecodec::calcDelay(double duration) const {
-    if (mediaClock_.getMasterMode() == SyncType::VideoMaster) {
+double VideoDecodec::calcDelay(double duration, double diff, double speed) const {
+    if (duration <= 0 || !std::isfinite(diff) || std::fabs(diff) >= maxFrameDuration_) {
         return duration;
     }
 
-    double delay = duration;
-    const double diff = mediaClock_.getVideoClock() - mediaClock_.getMasterClock();
-    const double syncThreshold = std::clamp(delay, SYNC_THRESHOLD_MIN, SYNC_THRESHOLD_MAX);
-    if (!isnan(diff) && std::fabs(diff) < maxFrameDuration_) {
-        if (diff <= -syncThreshold) {
-            delay = std::max(0.0, delay + diff);
-        }
-        else if (diff >= syncThreshold && delay > SYNC_FRAMEDUP_THRESHOLD) {
-            delay += diff;
-        }
-        else if (diff >= syncThreshold) {
-            delay *= 2;
-        }
+    // 同步阈值以墙钟秒定义，换算为媒体秒后再与 PTS 差比较。
+    const double threshold = std::clamp(duration, SYNC_THRESHOLD_MIN * speed, SYNC_THRESHOLD_MAX * speed);
+    if (diff <= -threshold) {
+        return std::max(0.0, duration + diff);
     }
-
-    return delay;
-}
-
-bool VideoDecodec::shouldDropLateFrame(double time) const {
-    if (mediaClock_.getMasterMode() == SyncType::VideoMaster || frameQue_.size() <= 1) {
-        return false;
+    if (diff >= threshold) {
+        return duration > SYNC_FRAMEDUP_THRESHOLD * speed ? duration + diff : duration * 2;
     }
-
-    bool drop = false;
-    frameQue_.visit_front([&](const Frame& next) {
-        const double duration = getFrameDuration(heldFrame_, next);
-        drop = duration > 0 && time > decodecTimer_ + duration;
-    });
-
-    return drop;
+    return duration;
 }
 
 bool VideoDecodec::fillData(AVFrame* frame) {
@@ -304,8 +281,11 @@ void VideoDecodec::updateVideoFrameSize(const int width, const int height, const
     if (needsUpdate) {
         videoFrame_.frameWidth = width;
         videoFrame_.frameHeight = height;
-        width_ = width;
-        height_ = height;
+
+        VideoSize videoSize = videoSize_;
+        videoSize.width = width;
+        videoSize.height = height;
+        videoSize_ = videoSize;
 
         for (uint32_t i = 0; i < 3; ++i) {
             if (videoFrame_.data[i]) {

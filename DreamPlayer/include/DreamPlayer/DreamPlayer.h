@@ -9,6 +9,8 @@
 #include <DreamPlayer/structs.h>
 
 namespace Dream {
+    // seek 和播放完成通知可能来自工作线程。回调只异步投递事件并立即返回，
+    // 不得同步等待 UI/主线程，也不得在回调内直接调用播放器接口或销毁实例。
     class DREAM_PLAYER_API DreamPlayer {
     public:
         virtual ~DreamPlayer() = default;
@@ -35,11 +37,10 @@ namespace Dream {
         // 由于native只负责解码出帧，音频播放位置需要外部回传
         virtual void updateAudioClock(double pts, uint32_t serial) = 0;
 
-        // 当有seek操作时，会调用回调
-        // 由于native只负责解码出帧，清空外部缓存需要注册于此（比如外部音频缓存）
+        // 定位成功后由解封装线程通知。将 serial 投递到 UI/主线程处理缓存换代。
         virtual void setOnSeekCallback(const OnSeekCallback& cb) = 0;
 
-        // 用户层的完成回调需要异步执行，否则会有崩溃现象
+        // 将结束或读错结果投递到 UI/主线程，确认会话仍有效后再处理。
         virtual void setOnPlaybackCompletedCallback(const OnPlaybackCompletedCallback& cb) = 0;
 
         virtual void setMasterMode(SyncType syncType) = 0;
