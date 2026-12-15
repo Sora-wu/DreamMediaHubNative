@@ -79,6 +79,7 @@ public:
         if (!remainBuffer) {
             FFmpegTraits<T>::unref(object);
         }
+
         pool_.push_back(object);
     }
 

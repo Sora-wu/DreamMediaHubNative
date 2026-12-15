@@ -6,15 +6,11 @@
 #include <FFmpegRecorder/encoder.h>
 #include <common/ffcore.hpp>
 
-namespace {
-    bool padding = false;
-    AVFrame* paddingFrame = nullptr;
-}
-
 Encoder::~Encoder() {
     if (codecCtx_) {
         avcodec_free_context(&codecCtx_);
         codecCtx_ = nullptr;
+        stream_ = nullptr;
     }
 }
 
@@ -83,19 +79,21 @@ void Encoder::threadFunc(std::stop_token st)
 
 void Encoder::exit() {
     if (thread_.joinable()) {
-        thread_.request_stop();
         thread_.join();
     }
 }
 
 void Encoder::close() {
     frameQue_.close();
+    thread_.request_stop();
 }
 
 bool Encoder::encodePacket(AVPacket* pkt) {
     int res = AVERROR(EAGAIN);
+    bool padding = false;
 
     while (true) {
+        AVFrame* paddingFrame = nullptr;
         do {
             res = avcodec_receive_packet(codecCtx_, pkt);
             if (res == AVERROR_EOF) {

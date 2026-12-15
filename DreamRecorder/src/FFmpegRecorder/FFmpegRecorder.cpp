@@ -74,12 +74,18 @@ int FFmpegRecorder::start(const char* path, const VideoParam& videoParam, const 
 void FFmpegRecorder::stop() {
     if (videoEncoder_) {
         videoEncoder_->close();
+    }
+
+    if (audioEncoder_) {
+        audioEncoder_->close();
+    }
+
+    if (videoEncoder_) {
         videoEncoder_->exit();
         videoEncoder_ = nullptr;
     }
 
     if (audioEncoder_) {
-        audioEncoder_->close();
         audioEncoder_->exit();
         audioEncoder_ = nullptr;
     }

@@ -83,7 +83,6 @@ void Muxer::threadFunc(std::stop_token st) {
         char error[AV_ERROR_MAX_STRING_SIZE]{};
         av_strerror(res, error, sizeof(error));
         av_log(nullptr, AV_LOG_ERROR, "avformat_write_header failed error: %s\n", error);
-        ::exit(1);
     }
 
     while (!st.stop_requested()) {
@@ -95,9 +94,8 @@ void Muxer::threadFunc(std::stop_token st) {
 
         int res = av_interleaved_write_frame(fmtCtx_, pkt);
         if (res < 0) {
-            char error[AV_ERROR_MAX_STRING_SIZE]{};
-            av_strerror(res, error, sizeof(error));
-            av_log(nullptr, AV_LOG_ERROR, "av_interleaved_write_frame failed error: %s\n", error);
+            av_log(nullptr, AV_LOG_ERROR, "av_interleaved_write_frame failed error: %s\n", FFUtils::getError(res).c_str());
+            packetPool_.put(pkt, false);
             break;
         }
 
@@ -108,13 +106,11 @@ void Muxer::threadFunc(std::stop_token st) {
     res = av_write_trailer(fmtCtx_);
     if (res != 0) {
         av_log(nullptr, AV_LOG_ERROR, "av_write_trailer failed\n");
-        ::exit(1);
     }
 
     res = avio_closep(&fmtCtx_->pb);
     if (res != 0) {
         av_log(nullptr, AV_LOG_ERROR, "avio_closep failed\n");
-        ::exit(1);
     }
 
     av_log(nullptr, AV_LOG_INFO, "muxer thread end\n");

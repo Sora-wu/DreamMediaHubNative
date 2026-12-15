@@ -28,7 +28,7 @@ bool VideoEncoder::addStream(AVFormatContext& output, AVCodecID codecID) {
 
     stream_->time_base = AVRational{1, 90000};
     swsCtx_ = sws_getCachedContext(swsCtx_,
-        param_.width, param_.height, (AVPixelFormat)param_.pixelFormat,
+        param_.width, param_.height, static_cast<AVPixelFormat>(param_.pixelFormat),
         param_.width, param_.height, PIXEL_FORMAT,
         SWS_BICUBIC, nullptr, nullptr, nullptr);
     if (!swsCtx_) {
