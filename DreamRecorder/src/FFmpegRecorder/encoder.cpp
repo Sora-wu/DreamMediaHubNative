@@ -60,72 +60,92 @@ void Encoder::start() {
     FFUtils::setThreadName(thread_, "Encoder thread");
 }
 
-void Encoder::threadFunc(std::stop_token st)
+void Encoder::threadFunc(std::stop_token)
 {
     AVPacket* pkt = av_packet_alloc();
+    int res = pkt ? 0 : AVERROR(ENOMEM);
 
-    while (!st.stop_requested()) {
-        if (!encodePacket(pkt)) {
-            if (st.stop_requested()) {
-                break;
-            }
+    while (res == 0) {
+        std::optional<AVFrame*> frameOpt = frameQue_.pop();
+        if (!frameOpt) {
+            // 队列已经关闭，发送空帧，flush编码器
+            res = encode(nullptr, pkt);
+            break;
         }
 
-        handle(pkt);
+        AVFrame* frame = *frameOpt;
+        res = encode(frame, pkt);
+        framePool_.put(frame, false);
+    }
+
+    // 编码出错导致线程退出
+    if (res < 0) {
+        stopping_ = true;
+        frameQue_.close();
+        while (auto frame = frameQue_.try_pop()) {
+            framePool_.put(*frame, false);
+        }
+
+        av_log(nullptr, AV_LOG_ERROR, "encode error: %s\n", FFUtils::getError(res).c_str());
     }
 
     av_packet_free(&pkt);
 }
 
+void Encoder::stop() {
+    stopping_ = true;
+}
+
+void Encoder::close() {
+    frameQue_.close();
+}
+
 void Encoder::exit() {
+    thread_.request_stop();
     if (thread_.joinable()) {
         thread_.join();
     }
 }
 
-void Encoder::close() {
-    frameQue_.close();
-    thread_.request_stop();
-}
-
-bool Encoder::encodePacket(AVPacket* pkt) {
-    int res = AVERROR(EAGAIN);
-    bool padding = false;
-
+int Encoder::encode(const AVFrame* frame, AVPacket* pkt) {
+    bool accepted = false;
+    
     while (true) {
-        AVFrame* paddingFrame = nullptr;
-        do {
-            res = avcodec_receive_packet(codecCtx_, pkt);
-            if (res == AVERROR_EOF) {
-                return false;
-            }
-            // 编码成功
+        if (!accepted) {
+            int res = avcodec_send_frame(codecCtx_, frame);
             if (res == 0) {
-                av_packet_rescale_ts(pkt, codecCtx_->time_base, stream_->time_base);
-                pkt->stream_index = stream_->index;
-                return true;
+                accepted = true;
             }
-        } while (res != AVERROR(EAGAIN));
+            else if (res != AVERROR(EAGAIN)) {
+                return res;
+            }
+        }
 
-        AVFrame* frame = nullptr;
-        // 先查看是否有pad
-        if (padding) {
-            av_frame_move_ref(frame, paddingFrame);
-            padding = false;
-        }
-        else {
-            std::optional<AVFrame*> frameOpt = frameQue_.pop();
-            if (!frameOpt) {
-                return false;
-            }
-            frame = *frameOpt;
-        }
-        res = avcodec_send_frame(codecCtx_, frame);
+        int res = avcodec_receive_packet(codecCtx_, pkt);
         if (res == AVERROR(EAGAIN)) {
-            padding = true;
-            av_frame_move_ref(paddingFrame,  frame);
+            if (accepted && frame) {
+                // 传进来的frame已经被消耗完毕，可以退出了
+                return 0;
+            }
+            // send 和 receive 同时 EAGAIN，不应该发生
+            return AVERROR_BUG;
+        }
+        if (res == AVERROR_EOF && accepted && !frame) {
+            // 编码器已经flush完毕，可以退出了
+            return 0;
+        }
+        if (res < 0) {
+            return res;
         }
 
-        framePool_.put(frame);
+        av_packet_rescale_ts(pkt, codecCtx_->time_base, stream_->time_base);
+        const AVRational fps = codecCtx_->framerate;
+        if (pkt->duration <= 0 && codecCtx_->codec_type == AVMEDIA_TYPE_VIDEO && fps.num > 0 && fps.den > 0) {
+            pkt->duration = av_rescale_q(1, av_inv_q(fps), stream_->time_base);
+        }
+
+        pkt->stream_index = stream_->index;
+        handle(pkt);
+        av_packet_unref(pkt);
     }
 }

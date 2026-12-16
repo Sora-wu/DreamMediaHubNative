@@ -34,14 +34,16 @@ public:
 
     void start();
     virtual void threadFunc(std::stop_token st);
+    void stop();
+    virtual void close();
     void exit();
-    void close();
 
 protected:
-    bool encodePacket(AVPacket* pkt);
+    int encode(const AVFrame* frame, AVPacket* pkt);
 
 protected:
     std::jthread thread_;
+    std::atomic<bool> stopping_ = false;
 
     ConcurrentQueue<AVFrame*> frameQue_;
     AVCodecContext* codecCtx_ = nullptr;

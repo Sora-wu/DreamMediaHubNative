@@ -79,6 +79,10 @@ VideoFrameBuffer VideoEncoder::getVideoBuffer() {
 }
 
 void VideoEncoder::commitVideoBuffer(const VideoFrameBuffer& buffer, uint64_t pts) {
+    if (stopping_) {
+        return;
+    }
+
     AVFrame* frame = (AVFrame*)buffer.opaque;
     frame->pts = pts;
 

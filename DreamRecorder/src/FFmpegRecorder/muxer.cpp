@@ -58,6 +58,9 @@ std::pair<AVFormatContext&, int> Muxer::init(const char* path) {
     res = avio_open(&fmtCtx_->pb, path, AVIO_FLAG_WRITE);
     if (res < 0) {
         av_log(nullptr, AV_LOG_ERROR, "avio_open failed\n");
+    } 
+    else if (av_dict_set(&fmtCtx_->metadata, "description", "Packed by DreamRecorder, author sora_wu", 0) < 0) {
+        av_log(nullptr, AV_LOG_WARNING, "Failed to set recording description\n");
     }
 
     return { *fmtCtx_, res };

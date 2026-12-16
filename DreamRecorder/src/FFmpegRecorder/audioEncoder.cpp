@@ -96,7 +96,7 @@ bool AudioEncoder::pushData(const AudioFrameBuffer& buffer, uint64_t pts) {
     }
 
     std::lock_guard lock(mtx_);
-    if (!converted_[0]) {
+    if (!converted_[0] || stopping_) {
         return false;
     }
 
@@ -116,9 +116,7 @@ bool AudioEncoder::pushData(const AudioFrameBuffer& buffer, uint64_t pts) {
         convertedSampleCount_ = outputCapacity;
     }
 
-    // Reserve FIFO space before conversion can consume the input.
-    if (outputCapacity > av_audio_fifo_space(audioFifo_) &&
-            av_audio_fifo_realloc(audioFifo_, fifoSize + outputCapacity) < 0) {
+    if (outputCapacity > av_audio_fifo_space(audioFifo_) && av_audio_fifo_realloc(audioFifo_, fifoSize + outputCapacity) < 0) {
         av_log(nullptr, AV_LOG_ERROR, "AudioEncoder::pushData av_audio_fifo_realloc error\n");
         return false;
     }
@@ -129,6 +127,10 @@ bool AudioEncoder::pushData(const AudioFrameBuffer& buffer, uint64_t pts) {
     if (convertedSampleCount < 0) {
         return false;
     }
+    // 如果当前是第一帧，设置当前pts，避免只传一帧退出算不出来pts
+    if (currentPts_ == AV_NOPTS_VALUE) {
+        currentPts_ = av_rescale_q(pts, AV_TIME_BASE_Q, codecCtx_->time_base);
+    }
 
     void* fifoPlanes[MAX_PLANES];
     std::copy_n(converted_, MAX_PLANES, fifoPlanes);
@@ -137,48 +139,45 @@ bool AudioEncoder::pushData(const AudioFrameBuffer& buffer, uint64_t pts) {
     }
 
     const int frameSize = codecCtx_->frame_size;
-    while (av_audio_fifo_size(audioFifo_) > frameSize) {
-        AVFrame* frame = framePool_.get();
-        if (!frame) {
+    while (av_audio_fifo_size(audioFifo_) >= frameSize) {
+        int res = pushAudioFrame(frameSize);
+        if (res < 0) {
+            av_log(nullptr, AV_LOG_ERROR, "AudioEncoder::pushData pushAudioFrame error: %s\n", FFUtils::getError(res).c_str());
             return false;
         }
-        int frameResult;
-        if (frame->channels != param_.channels || frame->sample_rate != param_.sampleRate || frame->format != SAMPLER_FORMAT
-                || frame->channel_layout != codecCtx_->channel_layout || frame->nb_samples != frameSize) {
-            frame->channels = param_.channels;
-            frame->sample_rate = param_.sampleRate;
-            frame->format = SAMPLER_FORMAT;
-            frame->channel_layout = codecCtx_->channel_layout;
-            frame->nb_samples = frameSize;
-            frameResult = av_frame_get_buffer(frame, 0);
-        }
-        else {
-            frameResult = av_frame_make_writable(frame);
-        }
-        if (frameResult < 0) {
-            av_frame_free(&frame);
-            return false;
-        }
-
-        std::copy_n(frame->data, MAX_PLANES, fifoPlanes);
-        if (av_audio_fifo_read(audioFifo_, fifoPlanes, frameSize) != frameSize) {
-            av_frame_free(&frame);
-            return false;
-        }
-
-        // 如果是第一次赋值，取pts换时间基
-        if (currentPts_ == AV_NOPTS_VALUE) {
-            currentPts_ = av_rescale_q(pts, AV_TIME_BASE_Q, codecCtx_->time_base);
-        }
-        frame->pts = currentPts_;
-        if (!frameQue_.push(frame)) {
-            av_frame_free(&frame);
-            return false;
-        }
-        currentPts_ += frameSize;
     }
 
     return true;
+}
+
+void AudioEncoder::close() {
+    stop();
+
+    std::lock_guard lock(mtx_);
+    // 已经异常退出
+    if (frameQue_.isClosed()) {
+        av_audio_fifo_reset(audioFifo_);
+        if (swrCtx_) {
+            swr_free(&swrCtx_);
+            swrCtx_ = nullptr;
+        }
+        return;
+    }
+
+    int res = flushSwr();
+    if (res < 0) {
+        av_log(nullptr, AV_LOG_ERROR, "AudioEncoder::close flushSwr error: %s\n", FFUtils::getError(res).c_str());
+    }
+
+    res = flushAudioFifo();
+    if (res < 0) {
+        av_log(nullptr, AV_LOG_ERROR, "AudioEncoder::close flushAudioFifo error: %s\n", FFUtils::getError(res).c_str());
+        if (audioFifo_) {
+            av_audio_fifo_reset(audioFifo_);
+        }
+    }
+
+    Encoder::close();
 }
 
 bool AudioEncoder::checkAudioBufferValid(const AudioFrameBuffer& buffer, int& sampleCount) const {
@@ -215,4 +214,99 @@ bool AudioEncoder::checkAudioBufferValid(const AudioFrameBuffer& buffer, int& sa
 
     sampleCount = static_cast<int>(samples);
     return true;
+}
+
+int AudioEncoder::pushAudioFrame(int sampleCount) {
+    if (sampleCount <= 0 || sampleCount > codecCtx_->frame_size || av_audio_fifo_size(audioFifo_) < sampleCount || currentPts_ == AV_NOPTS_VALUE) {
+        return AVERROR(EINVAL);
+    }
+
+    AVFrame* frame = framePool_.get();
+    if (!frame) {
+        return AVERROR(ENOMEM);
+    }
+
+    frame->channels = codecCtx_->channels;
+    frame->sample_rate = codecCtx_->sample_rate;
+    frame->format = codecCtx_->sample_fmt;
+    frame->channel_layout = codecCtx_->channel_layout;
+    frame->nb_samples = sampleCount;
+    int res = av_frame_get_buffer(frame, 0);
+    if (res < 0) {
+        framePool_.put(frame);
+        return res;
+    }
+
+    void* fifoPlanes[MAX_PLANES]{};
+    std::copy_n(frame->extended_data, frame->channels, fifoPlanes);
+    const int readCount = av_audio_fifo_read(audioFifo_, fifoPlanes, sampleCount);
+    if (readCount != sampleCount) {
+        framePool_.put(frame);
+        return res < 0 ? res : AVERROR_BUG;
+    }
+
+    frame->pts = currentPts_;
+    currentPts_ += sampleCount;
+
+    if (!frameQue_.push(frame)) {
+        framePool_.put(frame);
+        return AVERROR(EAGAIN);
+    }
+
+    return 0;
+}
+
+int AudioEncoder::flushSwr() {
+    if (!swrCtx_ || !converted_[0] || !audioFifo_) {
+        return AVERROR(EINVAL);
+    }
+
+    void* fifoPlanes[MAX_PLANES]{};
+    std::copy_n(converted_, MAX_PLANES, fifoPlanes);
+
+    while (true) {
+        const int sampleCount = swr_convert(swrCtx_, converted_, convertedSampleCount_, nullptr, 0);
+        if (sampleCount < 0) {
+            return sampleCount;
+        }
+        if (sampleCount == 0) {
+            // swr flush完毕
+            return 0;
+        }
+
+        int res = av_audio_fifo_write(audioFifo_, fifoPlanes, sampleCount);
+        if (res != sampleCount) {
+            return res < 0 ? res : AVERROR_BUG;
+        }
+    }
+}
+
+int AudioEncoder::flushAudioFifo() {
+    if (!audioFifo_ || !codecCtx_) {
+        return AVERROR(EINVAL);
+    }
+
+    const int frameSize = codecCtx_->frame_size;
+    int res = 0;
+
+    while (av_audio_fifo_size(audioFifo_) >= frameSize) {
+        res = pushAudioFrame(frameSize);
+        if (res < 0) {
+            return res;
+        }
+    }
+
+    const int remainingSamples = av_audio_fifo_size(audioFifo_);
+    if (remainingSamples > 0) {
+        if (!(codecCtx_->codec->capabilities & AV_CODEC_CAP_SMALL_LAST_FRAME)) {
+            return AVERROR(ENOSYS);
+        }
+
+        res = pushAudioFrame(remainingSamples);
+        if (res < 0) {
+            return res;
+        }
+    }
+
+    return 0;
 }

@@ -25,8 +25,14 @@ public:
 
     bool pushData(const Dream::AudioFrameBuffer& buffer, uint64_t pts);
 
+    void close() override;
+
 private:
     bool checkAudioBufferValid(const Dream::AudioFrameBuffer& buffer, int& sampleCount) const;
+
+    int pushAudioFrame(int sampleCount);
+    int flushSwr();
+    int flushAudioFifo();
 
 private:
     Dream::AudioParam param_;
