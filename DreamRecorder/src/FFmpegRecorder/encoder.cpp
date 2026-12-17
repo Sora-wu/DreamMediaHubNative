@@ -14,7 +14,7 @@ Encoder::~Encoder() {
     }
 }
 
-bool Encoder::addStream(AVFormatContext& output, AVCodecID codecID) {
+bool Encoder::prepare(AVCodecID codecID) {
     AVCodec* codec = avcodec_find_encoder(codecID);
     if (!codec) {
         av_log(nullptr, AV_LOG_ERROR, "avcodec_find_encoder %d fail!\n", codecID);
@@ -33,24 +33,31 @@ bool Encoder::addStream(AVFormatContext& output, AVCodecID codecID) {
 
     int res = avcodec_open2(codecCtx_, codec, nullptr);
     if (res < 0) {
-        av_log(nullptr, AV_LOG_ERROR, "avcodec_open2 fail!\n");
-        return false;
-    }
-
-    stream_ = avformat_new_stream(&output, codec);
-    if (!stream_) {
-        av_log(nullptr, AV_LOG_ERROR, "avformat_new_stream fail!\n");
-        return false;
-    }
-
-    stream_->codecpar->codec_tag = 0;
-    res = avcodec_parameters_from_context(stream_->codecpar, codecCtx_);
-    if (res < 0) {
-        av_log(nullptr, AV_LOG_ERROR, "avcodec_parameters_from_context fail!\n");
+        av_log(nullptr, AV_LOG_ERROR, "avcodec_open2 fail error: %s\n", FFUtils::getError(res).c_str());
         return false;
     }
 
     return true;
+}
+
+int Encoder::attachStream(AVFormatContext& output) {
+    AVStream* stream = avformat_new_stream(&output, codecCtx_->codec);
+    if (!stream) {
+        av_log(nullptr, AV_LOG_ERROR, "avformat_new_stream fail!\n");
+        return AVERROR(ENOMEM);
+    }
+
+    const int res = avcodec_parameters_from_context(stream->codecpar, codecCtx_);
+    if (res < 0) {
+        av_log(nullptr, AV_LOG_ERROR, "avcodec_parameters_from_context fail error: %s\n", FFUtils::getError(res).c_str());
+        return res;
+    }
+
+    stream_ = stream;
+    stream_->codecpar->codec_tag = 0;
+    stream_->time_base = streamTimeBase_;
+
+    return 0;
 }
 
 void Encoder::start() {

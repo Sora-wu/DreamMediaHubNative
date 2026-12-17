@@ -56,11 +56,6 @@ std::pair<AVFormatContext*, int> Muxer::init(const char* path) {
         return {nullptr, res };
     }
 
-    res = avio_open(&fmtCtx_->pb, path, AVIO_FLAG_WRITE);
-    if (res < 0) {
-        av_log(nullptr, AV_LOG_ERROR, "avio_open failed\n");
-        return {nullptr, res };
-    }
     res = av_dict_set(&fmtCtx_->metadata, "description", "Packed by DreamRecorder, author sora_wu", 0);
     if (res < 0) {
         av_log(nullptr, AV_LOG_WARNING, "Failed to set recording description\n");
@@ -70,15 +65,49 @@ std::pair<AVFormatContext*, int> Muxer::init(const char* path) {
     return { fmtCtx_, res };
 }
 
+int Muxer::writeHeader(const char *path) {
+    if (headerWritten_ || !fmtCtx_ || !fmtCtx_->nb_streams) {
+        return AVERROR(EINVAL);
+    }
+
+    int res = avio_open(&fmtCtx_->pb, path, AVIO_FLAG_WRITE);
+    if (res < 0) {
+        av_log(nullptr, AV_LOG_ERROR, "avio_open failed\n");
+        return res;
+    }
+
+    res = avformat_write_header(fmtCtx_, nullptr);
+    if (res < 0) {
+        char error[AV_ERROR_MAX_STRING_SIZE]{};
+        av_strerror(res, error, sizeof(error));
+        av_log(nullptr, AV_LOG_ERROR, "avformat_write_header failed error: %s\n", error);
+        avio_closep(&fmtCtx_->pb);
+        return res;
+    }
+
+    headerWritten_ = true;
+
+    return res;
+}
+
 void Muxer::cleanup() {
     if (!fmtCtx_) {
         return;
     }
 
-    if (fmtCtx_->pb) {
-        if (int res = avio_close(fmtCtx_->pb) < 0) {
-            av_log(nullptr, AV_LOG_ERROR, "avio_close failed: %s\n", FFUtils::getError(res).c_str());
+    if (headerWritten_) {
+        int res = av_write_trailer(fmtCtx_);
+        if (res != 0) {
+            av_log(nullptr, AV_LOG_ERROR, "av_write_trailer failed error: %s\n", FFUtils::getError(res).c_str());
         }
+
+        if (fmtCtx_->pb) {
+            if (int res = avio_close(fmtCtx_->pb) < 0) {
+                av_log(nullptr, AV_LOG_ERROR, "avio_close failed: %s\n", FFUtils::getError(res).c_str());
+            }
+        }
+
+        headerWritten_ = false;
     }
 
     avformat_free_context(fmtCtx_);
@@ -90,14 +119,6 @@ void Muxer::start() {
         threadFunc(st);
     });
     FFUtils::setThreadName(thread_, "Muxer thread");
-
-    // 写头放在同步，避免avformat_write_header调用失败而开不了线程
-    int res = avformat_write_header(fmtCtx_, nullptr);
-    if (res < 0) {
-        char error[AV_ERROR_MAX_STRING_SIZE]{};
-        av_strerror(res, error, sizeof(error));
-        av_log(nullptr, AV_LOG_ERROR, "avformat_write_header failed error: %s\n", error);
-    }
 }
 
 void Muxer::threadFunc(std::stop_token st) {
@@ -116,17 +137,6 @@ void Muxer::threadFunc(std::stop_token st) {
         }
 
         packetPool_.put(pkt, false);
-    }
-
-    // 线程结束
-    res = av_write_trailer(fmtCtx_);
-    if (res != 0) {
-        av_log(nullptr, AV_LOG_ERROR, "av_write_trailer failed\n");
-    }
-
-    res = avio_closep(&fmtCtx_->pb);
-    if (res != 0) {
-        av_log(nullptr, AV_LOG_ERROR, "avio_closep failed\n");
     }
 
     av_log(nullptr, AV_LOG_INFO, "muxer thread end\n");
@@ -187,9 +197,6 @@ AVPacket* Muxer::getPacket() {
     if (videoTime < audioTime) {
         return *videoPktQue_.try_pop();
     }
-    else {
-        return *audioPktQue_.try_pop();
-    }
 
-    return *videoPktQue_.try_pop();
+    return *audioPktQue_.try_pop();
 }

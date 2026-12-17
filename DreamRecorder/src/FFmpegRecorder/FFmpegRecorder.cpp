@@ -18,56 +18,69 @@ FFmpegRecorder::~FFmpegRecorder() {
 }
 
 int FFmpegRecorder::start(const char* path, const VideoParam& videoParam, const AudioParam& audioParam) {
-    if (mux_) {
-        av_log(nullptr, AV_LOG_ERROR, "mux already started!\n");
-        return 1;
-    }
-
-    mux_ = std::make_unique<Muxer>();
-    auto[output, res] = mux_->init(path);
+    std::unique_ptr<Muxer> mux = std::make_unique<Muxer>();
+    auto[output, res] = mux->init(path);
     if (res < 0 || !output) {
-        mux_ = nullptr;
         return res < 0 ? res : AVERROR_BUG;
     }
 
-    do {
-        if (!videoParam.enable) {
-            break;
+    std::unique_ptr<VideoEncoder> videoEncoder;
+    std::unique_ptr<AudioEncoder> audioEncoder;
+    if (videoParam.enable) {
+        videoEncoder = std::make_unique<VideoEncoder>(videoParam, VIDEO_QUE_SIZE);
+        if (!videoEncoder->prepare(AV_CODEC_ID_H264)) {
+            videoEncoder = nullptr;
         }
-        videoEncoder_ = std::make_unique<VideoEncoder>(videoParam, VIDEO_QUE_SIZE);
-        if (!videoEncoder_->addStream(*output, AV_CODEC_ID_H264)) {
-            videoEncoder_ = nullptr;
-            break;
-        }
-        videoEncoder_->setNextHandler(mux_.get());
-        videoEncoder_->start();
-    } while (false);
-
-    do {
-        if (!audioParam.enable) {
-            break;
-        }
-        if (audioParam.sampleFormat == SampleFormat::NONE) {
-            av_log(nullptr, AV_LOG_ERROR, "unsupported audio format type, will output without audio stream!\n");
-            break;
-        }
-        audioEncoder_ = std::make_unique<AudioEncoder>(audioParam, AUDIO_QUE_SIZE);
-        if (!audioEncoder_->addStream(*output, AV_CODEC_ID_AAC)) {
-            audioEncoder_ = nullptr;
-            break;
-        }
-        audioEncoder_->setNextHandler(mux_.get());
-        audioEncoder_->start();
-    } while (false);
-
-    if (!audioEncoder_ && !videoEncoder_) {
-        av_log(nullptr, AV_LOG_ERROR, "invalid media format!\n");
-        mux_ = nullptr;
-        return 2;
     }
 
-    av_dump_format(output, 0, nullptr, true);
-    mux_->start();
+    if (audioParam.enable && audioParam.sampleFormat != SampleFormat::NONE) {
+        audioEncoder = std::make_unique<AudioEncoder>(audioParam, AUDIO_QUE_SIZE);
+        if (!audioEncoder->prepare(AV_CODEC_ID_AAC)) {
+            audioEncoder = nullptr;
+        }
+    }
+
+    if (!audioEncoder && !videoEncoder) {
+        av_log(nullptr, AV_LOG_ERROR, "invalid media format!\n");
+        return 1;
+    }
+
+    if (videoEncoder) {
+        res = videoEncoder->attachStream(*output);
+        if (res < 0) {
+            return res;
+        }
+        videoEncoder->setNextHandler(mux.get());
+    }
+    if (audioEncoder) {
+        res = audioEncoder->attachStream(*output);
+        if (res < 0) {
+            return res;
+        }
+        audioEncoder->setNextHandler(mux.get());
+    }
+
+    FFmpegRecorder paddRecorder{};
+    paddRecorder.mux_ = std::move(mux);
+    paddRecorder.videoEncoder_ = std::move(videoEncoder);
+    paddRecorder.audioEncoder_ = std::move(audioEncoder);
+
+    res = paddRecorder.mux_->writeHeader(path);
+    if (res < 0) {
+        return res;
+    }
+
+    paddRecorder.mux_->start();
+    if (paddRecorder.videoEncoder_) {
+        paddRecorder.videoEncoder_->start();
+    }
+    if (paddRecorder.audioEncoder_) {
+        paddRecorder.audioEncoder_->start();
+    }
+
+    mux_ = std::move(paddRecorder.mux_);
+    videoEncoder_ = std::move(paddRecorder.videoEncoder_);
+    audioEncoder_ = std::move(paddRecorder.audioEncoder_);
 
     return 0;
 }

@@ -34,12 +34,12 @@ AudioEncoder::~AudioEncoder() {
     }
 }
 
-bool AudioEncoder::addStream(AVFormatContext& output, AVCodecID codecID) {
-    if (!Encoder::addStream(output, codecID)) {
+bool AudioEncoder::prepare(AVCodecID codecID) {
+    if (!Encoder::prepare(codecID)) {
         return false;
     }
 
-    stream_->time_base = AVRational{1, static_cast<int32_t>(param_.sampleRate)};
+    streamTimeBase_ = AVRational{1, static_cast<int32_t>(param_.sampleRate)};
 
     swrCtx_ = swr_alloc_set_opts(nullptr,
         codecCtx_->channel_layout, SAMPLER_FORMAT, codecCtx_->sample_rate,
@@ -59,28 +59,6 @@ bool AudioEncoder::addStream(AVFormatContext& output, AVCodecID codecID) {
 
     convertedSampleCount_ = DreamRecorderContext::AUDIO_BUFFER_SIZE / (param_.channels * av_get_bytes_per_sample(static_cast<AVSampleFormat>(param_.sampleFormat)));
     return av_samples_alloc(converted_, nullptr, codecCtx_->channels, convertedSampleCount_, SAMPLER_FORMAT, 0) >= 0;
-}
-
-bool AudioEncoder::initCodecContext(AVCodecID codecID) {
-    if (param_.channels < 1 || param_.channels > MAX_PLANES) {
-        av_log(nullptr, AV_LOG_ERROR, "AudioEncoder::initCodecContext param of channels out of range\n");
-        return false;
-    }
-
-    const int64_t channelLayout = av_get_default_channel_layout(param_.channels);
-    if (channelLayout <= 0 || av_get_bytes_per_sample(static_cast<AVSampleFormat>(param_.sampleFormat)) <= 0) {
-        av_log(nullptr, AV_LOG_ERROR, "AudioEncoder::initCodecContext invalid PCM format or channel layout\n");
-        return false;
-    }
-
-    codecCtx_->bit_rate = param_.bitRate;
-    codecCtx_->sample_rate = param_.sampleRate;
-    codecCtx_->sample_fmt = SAMPLER_FORMAT;
-    codecCtx_->channels = param_.channels;
-    codecCtx_->channel_layout = channelLayout;
-    codecCtx_->flags |= AV_CODEC_FLAG_GLOBAL_HEADER;
-
-    return true;
 }
 
 void AudioEncoder::threadFunc(std::stop_token st) {
@@ -178,6 +156,28 @@ void AudioEncoder::close() {
     }
 
     Encoder::close();
+}
+
+bool AudioEncoder::initCodecContext(AVCodecID codecID) {
+    if (param_.channels < 1 || param_.channels > MAX_PLANES) {
+        av_log(nullptr, AV_LOG_ERROR, "AudioEncoder::initCodecContext param of channels out of range\n");
+        return false;
+    }
+
+    const int64_t channelLayout = av_get_default_channel_layout(param_.channels);
+    if (channelLayout <= 0 || av_get_bytes_per_sample(static_cast<AVSampleFormat>(param_.sampleFormat)) <= 0) {
+        av_log(nullptr, AV_LOG_ERROR, "AudioEncoder::initCodecContext invalid PCM format or channel layout\n");
+        return false;
+    }
+
+    codecCtx_->bit_rate = param_.bitRate;
+    codecCtx_->sample_rate = param_.sampleRate;
+    codecCtx_->sample_fmt = SAMPLER_FORMAT;
+    codecCtx_->channels = param_.channels;
+    codecCtx_->channel_layout = channelLayout;
+    codecCtx_->flags |= AV_CODEC_FLAG_GLOBAL_HEADER;
+
+    return true;
 }
 
 bool AudioEncoder::checkAudioBufferValid(const AudioFrameBuffer& buffer, int& sampleCount) const {

@@ -29,8 +29,8 @@ public:
     explicit Encoder(uint32_t queSize = 0) : frameQue_(queSize) {}
     ~Encoder() override;
 
-    virtual bool addStream(AVFormatContext& output, AVCodecID codecID);
-    virtual bool initCodecContext(AVCodecID codecID) = 0;
+    virtual bool prepare(AVCodecID codecID);
+    int attachStream(AVFormatContext& output);
 
     void start();
     virtual void threadFunc(std::stop_token st);
@@ -39,6 +39,7 @@ public:
     void exit();
 
 protected:
+    virtual bool initCodecContext(AVCodecID codecID) = 0;
     int encode(const AVFrame* frame, AVPacket* pkt);
 
 protected:
@@ -48,6 +49,7 @@ protected:
     ConcurrentQueue<AVFrame*> frameQue_;
     AVCodecContext* codecCtx_ = nullptr;
     AVStream* stream_ = nullptr;
+    AVRational streamTimeBase_{};
     std::mutex mtx_{};
     AVFramePool framePool_{};
 };

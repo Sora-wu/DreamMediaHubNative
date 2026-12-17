@@ -22,6 +22,8 @@ public:
     ~Muxer() override;
 
     std::pair<AVFormatContext*, int> init(const char* path);
+    int writeHeader(const char* path);
+
     void cleanup();
     void start();
     void threadFunc(std::stop_token st);
@@ -35,6 +37,8 @@ private:
 
 private:
     std::jthread thread_;
+
+    bool headerWritten_ = false;
 
     AVFormatContext* fmtCtx_ = nullptr;
     ConcurrentQueue<AVPacket*> videoPktQue_;

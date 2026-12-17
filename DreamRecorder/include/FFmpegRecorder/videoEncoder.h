@@ -17,13 +17,15 @@ public:
     VideoEncoder(const Dream::VideoParam& param, uint32_t queSize) : Encoder(queSize), param_(param) {}
     ~VideoEncoder() override;
 
-    bool addStream(AVFormatContext& output, AVCodecID codecID) override;
-    bool initCodecContext(AVCodecID codecID) override;
+    bool prepare(AVCodecID codecID) override;
 
     Dream::VideoFrameBuffer getVideoBuffer();
     void commitVideoBuffer(const Dream::VideoFrameBuffer& buffer, uint64_t pts);;
 
     void threadFunc(std::stop_token st) override;
+
+protected:
+    bool initCodecContext(AVCodecID codecID) override;
 
 private:
     Dream::VideoParam param_{};

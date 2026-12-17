@@ -18,14 +18,15 @@ public:
     AudioEncoder(const Dream::AudioParam& param, uint32_t queSize) : Encoder(queSize), param_(param) {}
     ~AudioEncoder() override;
 
-    bool addStream(AVFormatContext& output, AVCodecID codecID) override;
-    bool initCodecContext(AVCodecID codecID) override;
-
+    bool prepare(AVCodecID codecID) override;
     void threadFunc(std::stop_token st) override;
 
     bool pushData(const Dream::AudioFrameBuffer& buffer, uint64_t pts);
 
     void close() override;
+
+protected:
+    bool initCodecContext(AVCodecID codecID) override;
 
 private:
     bool checkAudioBufferValid(const Dream::AudioFrameBuffer& buffer, int& sampleCount) const;

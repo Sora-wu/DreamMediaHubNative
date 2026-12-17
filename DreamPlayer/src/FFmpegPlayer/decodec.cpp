@@ -41,19 +41,19 @@ Decodec::~Decodec() {
 bool Decodec::openCodec(int streamIndex, AVStream* stream) {
     AVCodec* codec = avcodec_find_decoder(stream->codecpar->codec_id);
     if (!codec) {
-        av_log(nullptr, AV_LOG_FATAL, "avcodec_find_decoder fail!");
+        av_log(nullptr, AV_LOG_FATAL, "avcodec_find_decoder fail!\n");
         return false;
     }
 
     codecCtx_ = avcodec_alloc_context3(codec);
     if (!codecCtx_) {
-        av_log(nullptr, AV_LOG_FATAL, "avcodec_alloc_context3 fail!");
+        av_log(nullptr, AV_LOG_FATAL, "avcodec_alloc_context3 fail!\n");
         return false;
     }
 
     int res = avcodec_parameters_to_context(codecCtx_, stream->codecpar);
     if (res < 0) {
-        av_log(nullptr, AV_LOG_FATAL, "avcodec_parameters_to_context fail!");
+        av_log(nullptr, AV_LOG_FATAL, "avcodec_parameters_to_context fail!\n");
     }
 
     if (codecCtx_->codec_type == AVMEDIA_TYPE_VIDEO && codec->capabilities & AV_CODEC_CAP_FRAME_THREADS) {
@@ -62,7 +62,7 @@ bool Decodec::openCodec(int streamIndex, AVStream* stream) {
 
     res = avcodec_open2(codecCtx_, codec, nullptr);
     if (res < 0) {
-        av_log(nullptr, AV_LOG_FATAL, "avcodec_open2 fail! codec_id: %d", stream->codecpar->codec_id);
+        av_log(nullptr, AV_LOG_FATAL, "avcodec_open2 fail! codec_id: %d\n", stream->codecpar->codec_id);
         return false;
     }
 

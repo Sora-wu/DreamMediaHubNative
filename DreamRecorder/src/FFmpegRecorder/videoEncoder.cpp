@@ -21,12 +21,13 @@ VideoEncoder::~VideoEncoder() {
     }
 }
 
-bool VideoEncoder::addStream(AVFormatContext& output, AVCodecID codecID) {
-    if (!Encoder::addStream(output, codecID)) {
+bool VideoEncoder::prepare(AVCodecID codecID) {
+    if (!Encoder::prepare(codecID)) {
         return false;
     }
 
-    stream_->time_base = AVRational{1, 90000};
+    streamTimeBase_ = AVRational{1, 90000};
+
     swsCtx_ = sws_getCachedContext(swsCtx_,
         param_.width, param_.height, static_cast<AVPixelFormat>(param_.pixelFormat),
         param_.width, param_.height, PIXEL_FORMAT,
@@ -35,21 +36,6 @@ bool VideoEncoder::addStream(AVFormatContext& output, AVCodecID codecID) {
         av_log(nullptr, AV_LOG_ERROR, "Cannot initialize the sws context\n");
         return false;
     }
-
-    return true;
-}
-
-bool VideoEncoder::initCodecContext(AVCodecID codecID) {
-    codecCtx_->bit_rate = param_.bitRate;
-    codecCtx_->width = param_.width;
-    codecCtx_->height = param_.height;
-    codecCtx_->max_b_frames = 0;
-    codecCtx_->gop_size = GOP_SIZE;
-    codecCtx_->time_base = AVRational{1, 1000}; // 毫秒
-    codecCtx_->framerate = AVRational{static_cast<int32_t>(param_.fps), 1};
-    codecCtx_->pix_fmt = PIXEL_FORMAT;
-    codecCtx_->codec_id = codecID;
-    codecCtx_->flags |= AV_CODEC_FLAG_GLOBAL_HEADER;
 
     return true;
 }
@@ -114,3 +100,17 @@ void VideoEncoder::threadFunc(std::stop_token st) {
     av_log(nullptr, AV_LOG_INFO, "VideoEncoder::threadFunc exit\n");
 }
 
+bool VideoEncoder::initCodecContext(AVCodecID codecID) {
+    codecCtx_->bit_rate = param_.bitRate;
+    codecCtx_->width = param_.width;
+    codecCtx_->height = param_.height;
+    codecCtx_->max_b_frames = 0;
+    codecCtx_->gop_size = GOP_SIZE;
+    codecCtx_->time_base = AVRational{1, 1000}; // 毫秒
+    codecCtx_->framerate = AVRational{static_cast<int32_t>(param_.fps), 1};
+    codecCtx_->pix_fmt = PIXEL_FORMAT;
+    codecCtx_->codec_id = codecID;
+    codecCtx_->flags |= AV_CODEC_FLAG_GLOBAL_HEADER;
+
+    return true;
+}
