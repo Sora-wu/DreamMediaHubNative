@@ -60,8 +60,7 @@ void Encoder::start() {
     FFUtils::setThreadName(thread_, "Encoder thread");
 }
 
-void Encoder::threadFunc(std::stop_token)
-{
+void Encoder::threadFunc(std::stop_token) {
     AVPacket* pkt = av_packet_alloc();
     int res = pkt ? 0 : AVERROR(ENOMEM);
 

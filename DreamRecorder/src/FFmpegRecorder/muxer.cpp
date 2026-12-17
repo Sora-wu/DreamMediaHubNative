@@ -46,31 +46,43 @@ Muxer::~Muxer() {
     cleanup();
 }
 
-std::pair<AVFormatContext&, int> Muxer::init(const char* path) {
+std::pair<AVFormatContext*, int> Muxer::init(const char* path) {
     cleanup();
 
     const char* formatName = getFormatName(path);
     int res = avformat_alloc_output_context2(&fmtCtx_, nullptr, formatName, path);
     if (res < 0) {
         av_log(nullptr, AV_LOG_ERROR, "avformat_alloc_output_context2 failed\n");
+        return {nullptr, res };
     }
 
     res = avio_open(&fmtCtx_->pb, path, AVIO_FLAG_WRITE);
     if (res < 0) {
         av_log(nullptr, AV_LOG_ERROR, "avio_open failed\n");
-    } 
-    else if (av_dict_set(&fmtCtx_->metadata, "description", "Packed by DreamRecorder, author sora_wu", 0) < 0) {
+        return {nullptr, res };
+    }
+    res = av_dict_set(&fmtCtx_->metadata, "description", "Packed by DreamRecorder, author sora_wu", 0);
+    if (res < 0) {
         av_log(nullptr, AV_LOG_WARNING, "Failed to set recording description\n");
+        return {nullptr, res };
     }
 
-    return { *fmtCtx_, res };
+    return { fmtCtx_, res };
 }
 
 void Muxer::cleanup() {
-    if (fmtCtx_) {
-        avformat_free_context(fmtCtx_);
-        fmtCtx_ = nullptr;
+    if (!fmtCtx_) {
+        return;
     }
+
+    if (fmtCtx_->pb) {
+        if (int res = avio_close(fmtCtx_->pb) < 0) {
+            av_log(nullptr, AV_LOG_ERROR, "avio_close failed: %s\n", FFUtils::getError(res).c_str());
+        }
+    }
+
+    avformat_free_context(fmtCtx_);
+    fmtCtx_ = nullptr;
 }
 
 void Muxer::start() {
@@ -78,16 +90,17 @@ void Muxer::start() {
         threadFunc(st);
     });
     FFUtils::setThreadName(thread_, "Muxer thread");
-}
 
-void Muxer::threadFunc(std::stop_token st) {
+    // 写头放在同步，避免avformat_write_header调用失败而开不了线程
     int res = avformat_write_header(fmtCtx_, nullptr);
     if (res < 0) {
         char error[AV_ERROR_MAX_STRING_SIZE]{};
         av_strerror(res, error, sizeof(error));
         av_log(nullptr, AV_LOG_ERROR, "avformat_write_header failed error: %s\n", error);
     }
+}
 
+void Muxer::threadFunc(std::stop_token st) {
     while (!st.stop_requested()) {
         AVPacket* pkt = getPacket();
         if (!pkt) {

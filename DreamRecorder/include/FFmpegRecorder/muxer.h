@@ -21,7 +21,7 @@ public:
     Muxer() = default;
     ~Muxer() override;
 
-    std::pair<AVFormatContext&, int> init(const char* path);
+    std::pair<AVFormatContext*, int> init(const char* path);
     void cleanup();
     void start();
     void threadFunc(std::stop_token st);

@@ -25,8 +25,9 @@ int FFmpegRecorder::start(const char* path, const VideoParam& videoParam, const 
 
     mux_ = std::make_unique<Muxer>();
     auto[output, res] = mux_->init(path);
-    if (res < 0) {
-        return res;
+    if (res < 0 || !output) {
+        mux_ = nullptr;
+        return res < 0 ? res : AVERROR_BUG;
     }
 
     do {
@@ -34,7 +35,7 @@ int FFmpegRecorder::start(const char* path, const VideoParam& videoParam, const 
             break;
         }
         videoEncoder_ = std::make_unique<VideoEncoder>(videoParam, VIDEO_QUE_SIZE);
-        if (!videoEncoder_->addStream(output, AV_CODEC_ID_H264)) {
+        if (!videoEncoder_->addStream(*output, AV_CODEC_ID_H264)) {
             videoEncoder_ = nullptr;
             break;
         }
@@ -51,7 +52,7 @@ int FFmpegRecorder::start(const char* path, const VideoParam& videoParam, const 
             break;
         }
         audioEncoder_ = std::make_unique<AudioEncoder>(audioParam, AUDIO_QUE_SIZE);
-        if (!audioEncoder_->addStream(output, AV_CODEC_ID_AAC)) {
+        if (!audioEncoder_->addStream(*output, AV_CODEC_ID_AAC)) {
             audioEncoder_ = nullptr;
             break;
         }
@@ -65,7 +66,7 @@ int FFmpegRecorder::start(const char* path, const VideoParam& videoParam, const 
         return 2;
     }
 
-    av_dump_format(&output, 0, nullptr, true);
+    av_dump_format(output, 0, nullptr, true);
     mux_->start();
 
     return 0;
